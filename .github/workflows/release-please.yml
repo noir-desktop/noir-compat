@@ -1,0 +1,72 @@
+name: Release Please
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: googleapis/release-please-action@v4
+        id: release
+        with:
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+
+      - name: Auto-merge release PR
+        if: ${{ steps.release.outputs.pr != '' }}
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_JSON: ${{ steps.release.outputs.pr }}
+        run: |
+          PR_NUMBER=$(printf '%s' "$PR_JSON" | jq -r '.number // empty')
+          if [ -z "$PR_NUMBER" ]; then
+            exit 0
+          fi
+          for i in 1 2 3 4 5; do
+            if gh pr merge "$PR_NUMBER" --squash --delete-branch; then
+              exit 0
+            fi
+            sleep 2
+          done
+          exit 1
+
+      - uses: googleapis/release-please-action@v4
+        id: release_after_merge
+        if: ${{ steps.release.outputs.pr != '' }}
+        with:
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+
+      - name: Checkout repository
+        if: ${{ steps.release.outputs.release_created || steps.release_after_merge.outputs.release_created }}
+        uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+          fetch-depth: 0
+
+      - name: Create or update release branch
+        if: ${{ steps.release.outputs.release_created || steps.release_after_merge.outputs.release_created }}
+        env:
+          TAG_NAME: ${{ steps.release_after_merge.outputs.tag_name || steps.release.outputs.tag_name }}
+          MAJOR: ${{ steps.release_after_merge.outputs.major || steps.release.outputs.major }}
+          MINOR: ${{ steps.release_after_merge.outputs.minor || steps.release.outputs.minor }}
+        run: |
+          BRANCH="release/${MAJOR}.${MINOR}"
+          git fetch --tags origin
+          git branch -f "$BRANCH" "$TAG_NAME"
+          git push origin "$BRANCH" --force
+
+      - name: Move released board items to Done
+        if: ${{ steps.release.outputs.release_created || steps.release_after_merge.outputs.release_created }}
+        continue-on-error: true
+        uses: noir-desktop/.github/project-release-done@main
+        with:
+          token: ${{ secrets.PROJECT_TOKEN }}
+          tag: ${{ steps.release_after_merge.outputs.tag_name || steps.release.outputs.tag_name }}
