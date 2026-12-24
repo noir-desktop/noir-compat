@@ -147,6 +147,23 @@ fn serve_handshake_subscribe_and_requests() {
     let quit = client.recv();
     assert_eq!(quit, serde_json::json!({"id": 5, "ok": true}));
 
+    client.send(r#"{"id":6,"op":"sub","topic":"windows"}"#);
+    let ack = client.recv();
+    assert_eq!(ack, serde_json::json!({"id": 6, "ok": true}));
+    let windows = client.recv();
+    assert_eq!(windows["topic"], "windows");
+    assert_eq!(windows["event"], "windows");
+    assert_eq!(windows["data"].as_array().unwrap().len(), 3);
+
+    client.send(r#"{"id":7,"op":"req","cmd":"window-focus","args":{"id":"11"}}"#);
+    let focus = client.recv();
+    assert_eq!(focus, serde_json::json!({"id": 7, "ok": true}));
+
+    client.send(r#"{"id":8,"op":"req","cmd":"scratchpad-toggle","args":{"name":"spotify"}}"#);
+    let scratchpad = client.recv();
+    assert_eq!(scratchpad["ok"], false);
+    assert_eq!(scratchpad["code"], "E_UNSUPPORTED");
+
     drop(client);
     assert_eq!(server.join().unwrap(), 0);
     let _ = std::fs::remove_dir_all(&dir);

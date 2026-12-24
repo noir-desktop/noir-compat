@@ -27,6 +27,7 @@ pub const E_PROTO: &str = "E_PROTO";
 pub enum Topic {
     Workspaces,
     Outputs,
+    Windows,
 }
 
 impl Topic {
@@ -35,6 +36,7 @@ impl Topic {
         match raw {
             "workspaces" => Some(Topic::Workspaces),
             "outputs" => Some(Topic::Outputs),
+            "windows" => Some(Topic::Windows),
             _ => None,
         }
     }
@@ -241,6 +243,19 @@ mod tests {
     }
 
     #[test]
+    fn proto_parses_windows_subscription() {
+        let sub = parse_request(r#"{"id":9,"op":"sub","topic":"windows"}"#).unwrap();
+        assert_eq!(
+            sub,
+            Request::Sub {
+                id: serde_json::Value::from(9),
+                topic: Topic::Windows,
+            }
+        );
+        assert_eq!(Topic::parse("windows"), Some(Topic::Windows));
+    }
+
+    #[test]
     fn proto_parses_sub_and_req_with_string_ids() {
         let sub = parse_request(r#"{"id":"a","op":"sub","topic":"outputs"}"#).unwrap();
         assert_eq!(
@@ -264,7 +279,7 @@ mod tests {
 
     #[test]
     fn proto_rejects_bad_lines_with_codes() {
-        let bad_topic = parse_request(r#"{"id":1,"op":"sub","topic":"windows"}"#).unwrap_err();
+        let bad_topic = parse_request(r#"{"id":1,"op":"sub","topic":"monitors"}"#).unwrap_err();
         assert_eq!(bad_topic.code, E_USAGE);
         assert_eq!(bad_topic.id, Some(serde_json::Value::from(1)));
         let bad_op = parse_request(r#"{"op":"frobnicate"}"#).unwrap_err();

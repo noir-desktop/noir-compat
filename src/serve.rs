@@ -16,7 +16,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::backend::{Backend, RealRunner, Runner, EXIT_OK, EXIT_UNREACHABLE, EXIT_USAGE};
+use crate::backend::{
+    Backend, RealRunner, Runner, EXIT_OK, EXIT_UNREACHABLE, EXIT_UNSUPPORTED, EXIT_USAGE,
+};
 use crate::detect::detect;
 use crate::proto;
 
@@ -39,9 +41,15 @@ const STREAM_RETRY: Duration = Duration::from_secs(5);
 struct Latest {
     workspaces: Option<String>,
     outputs: Option<String>,
+    windows: Option<String>,
 }
 
-fn store(latest: &Mutex<Latest>, workspaces: Option<String>, outputs: Option<String>) {
+fn store(
+    latest: &Mutex<Latest>,
+    workspaces: Option<String>,
+    outputs: Option<String>,
+    windows: Option<String>,
+) {
     let Ok(mut guard) = latest.lock() else {
         return;
     };
@@ -53,6 +61,11 @@ fn store(latest: &Mutex<Latest>, workspaces: Option<String>, outputs: Option<Str
     if let Some(line) = outputs {
         if let Some(tagged) = crate::model::tag_snapshot(&line, "outputs") {
             guard.outputs = Some(tagged);
+        }
+    }
+    if let Some(line) = windows {
+        if let Some(tagged) = crate::model::tag_snapshot(&line, "windows") {
+            guard.windows = Some(tagged);
         }
     }
 }
@@ -124,10 +137,16 @@ fn snapshot_topic(
         }
         (Backend::Niri, proto::Topic::Workspaces) => crate::niri::snapshot_workspaces(runner),
         (Backend::Niri, proto::Topic::Outputs) => crate::niri::snapshot_outputs(runner),
+        (Backend::Niri, proto::Topic::Windows) => crate::niri::snapshot_windows(runner),
+        (Backend::Umbriel, proto::Topic::Windows) => {
+            crate::umbriel::snapshot_runner(runner, &["subscribe", "windows"])
+                .and_then(|line| crate::model::normalize_windows_snapshot(&line))
+        }
         (Backend::Hyprland, proto::Topic::Workspaces) => {
             crate::hyprland::snapshot_workspaces(runner)
         }
         (Backend::Hyprland, proto::Topic::Outputs) => crate::hyprland::snapshot_outputs(runner),
+        (Backend::Hyprland, proto::Topic::Windows) => crate::hyprland::snapshot_windows(runner),
         (Backend::Unknown, _) => None,
     }
 }
@@ -149,19 +168,29 @@ fn watch_push_stream(
                     &["subscribe", "workspaces"],
                     &mut |line: &str| {
                         if !line.trim().is_empty() {
-                            store(&latest, Some(line.trim_end().to_string()), None);
+                            store(&latest, Some(line.trim_end().to_string()), None, None);
                         }
                     },
                 );
             }
             Backend::Niri => {
-                store(&latest, crate::niri::snapshot_workspaces(&*runner), None);
+                store(
+                    &latest,
+                    crate::niri::snapshot_workspaces(&*runner),
+                    None,
+                    None,
+                );
                 runner.stream(
                     "niri",
                     &["msg", "--json", "event-stream"],
                     &mut |line: &str| {
                         if crate::niri::event_requests_snapshot(line) {
-                            store(&latest, crate::niri::snapshot_workspaces(&*runner), None);
+                            store(
+                                &latest,
+                                crate::niri::snapshot_workspaces(&*runner),
+                                None,
+                                None,
+                            );
                         }
                     },
                 );
@@ -170,6 +199,7 @@ fn watch_push_stream(
                 store(
                     &latest,
                     crate::hyprland::snapshot_workspaces(&*runner),
+                    None,
                     None,
                 );
                 let path = crate::hyprland::socket_path(
@@ -183,7 +213,7 @@ fn watch_push_stream(
                             &*runner,
                             &mut |snapshot| {
                                 if let Some(line) = snapshot {
-                                    store(&latest, Some(line), None);
+                                    store(&latest, Some(line), None, None);
                                 }
                             },
                         );
@@ -208,8 +238,76 @@ fn watch_outputs_poll(
             &latest,
             None,
             snapshot_topic(&*runner, backend, proto::Topic::Outputs),
+            None,
         );
         std::thread::sleep(OUTPUT_POLL);
+    }
+}
+
+/// Watch one windows push stream and store every snapshot it prints.
+/// Umbriel normalizes each subscribe line; Niri re-queries after each
+/// window event; Hyprland relays its event socket. A dead stream waits
+/// and watches again.
+fn watch_windows_push_stream(
+    runner: Arc<dyn Runner + Send + Sync>,
+    backend: Backend,
+    latest: Arc<Mutex<Latest>>,
+) {
+    loop {
+        match backend {
+            Backend::Umbriel => {
+                runner.stream("umbriel", &["subscribe", "windows"], &mut |line: &str| {
+                    if line.trim().is_empty() {
+                        return;
+                    }
+                    store(
+                        &latest,
+                        None,
+                        None,
+                        crate::model::normalize_windows_snapshot(line),
+                    );
+                });
+            }
+            Backend::Niri => {
+                store(&latest, None, None, crate::niri::snapshot_windows(&*runner));
+                runner.stream(
+                    "niri",
+                    &["msg", "--json", "event-stream"],
+                    &mut |line: &str| {
+                        if crate::niri::window_event_requests_snapshot(line) {
+                            store(&latest, None, None, crate::niri::snapshot_windows(&*runner));
+                        }
+                    },
+                );
+            }
+            Backend::Hyprland => {
+                store(
+                    &latest,
+                    None,
+                    None,
+                    crate::hyprland::snapshot_windows(&*runner),
+                );
+                let path = crate::hyprland::socket_path(
+                    std::env::var("XDG_RUNTIME_DIR").ok().as_deref(),
+                    std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok().as_deref(),
+                );
+                if let Some(path) = path {
+                    if let Ok(stream) = std::os::unix::net::UnixStream::connect(&path) {
+                        crate::hyprland::relay_window_event_lines(
+                            BufReader::new(stream),
+                            &*runner,
+                            &mut |snapshot| {
+                                if let Some(line) = snapshot {
+                                    store(&latest, None, None, Some(line));
+                                }
+                            },
+                        );
+                    }
+                }
+            }
+            Backend::Unknown => return,
+        }
+        std::thread::sleep(STREAM_RETRY);
     }
 }
 
@@ -225,6 +323,9 @@ fn spawn_watchers(
     let poll = Arc::clone(runner);
     let poll_latest = Arc::clone(latest);
     std::thread::spawn(move || watch_outputs_poll(poll, backend, poll_latest));
+    let windows_push = Arc::clone(runner);
+    let windows_latest = Arc::clone(latest);
+    std::thread::spawn(move || watch_windows_push_stream(windows_push, backend, windows_latest));
 }
 
 /// Run one `req` command against the backend. Returns the adapter exit
@@ -335,12 +436,29 @@ fn run_request(
                 Backend::Unknown => EXIT_UNREACHABLE,
             }
         }
-        (Backend::Umbriel, "windows") => crate::umbriel::windows(runner, &mut out),
-        (Backend::Umbriel, "scratchpad-toggle") => {
-            crate::umbriel::scratchpad_toggle(runner, &mut out, &string_arg("name"))
+        (_, "windows") => match backend {
+            Backend::Umbriel => crate::umbriel::windows(runner, &mut out),
+            Backend::Niri => crate::niri::windows(runner, &mut out),
+            Backend::Hyprland => crate::hyprland::windows(runner, &mut out),
+            Backend::Unknown => EXIT_UNREACHABLE,
+        },
+        (_, "scratchpad-toggle") => {
+            let name = string_arg("name");
+            match backend {
+                Backend::Umbriel => crate::umbriel::scratchpad_toggle(runner, &mut out, &name),
+                Backend::Niri => crate::niri::scratchpad_toggle(runner, &mut out, &name),
+                Backend::Hyprland => crate::hyprland::scratchpad_toggle(runner, &mut out, &name),
+                Backend::Unknown => EXIT_UNREACHABLE,
+            }
         }
-        (Backend::Umbriel, "window-focus") => {
-            crate::umbriel::window_focus(runner, &mut out, &string_arg("id"))
+        (_, "window-focus") => {
+            let id = string_arg("id");
+            match backend {
+                Backend::Umbriel => crate::umbriel::window_focus(runner, &mut out, &id),
+                Backend::Niri => crate::niri::window_focus(runner, &mut out, &id),
+                Backend::Hyprland => crate::hyprland::window_focus(runner, &mut out, &id),
+                Backend::Unknown => EXIT_UNREACHABLE,
+            }
         }
         (_, "keybinds-apply") => match crate::keybinds::config_home() {
             Some(home) => {
@@ -378,7 +496,7 @@ fn run_request(
         }
         (_, _) => {
             eprintln!("noir-compat: unsupported command: {cmd}");
-            crate::backend::EXIT_UNSUPPORTED
+            EXIT_UNSUPPORTED
         }
     };
     (code, out)
@@ -397,8 +515,10 @@ fn flush_pending(
     latest: &Mutex<Latest>,
     subscribed_workspaces: bool,
     subscribed_outputs: bool,
+    subscribed_windows: bool,
     sent_workspaces: &mut Option<String>,
     sent_outputs: &mut Option<String>,
+    sent_windows: &mut Option<String>,
 ) {
     let Ok(guard) = latest.lock() else {
         return;
@@ -414,6 +534,13 @@ fn flush_pending(
         if let Some(snapshot) = guard.outputs.clone() {
             if writeln!(writer, "{snapshot}").is_ok() {
                 *sent_outputs = Some(snapshot);
+            }
+        }
+    }
+    if subscribed_windows && guard.windows != *sent_windows {
+        if let Some(snapshot) = guard.windows.clone() {
+            if writeln!(writer, "{snapshot}").is_ok() {
+                *sent_windows = Some(snapshot);
             }
         }
     }
@@ -441,8 +568,10 @@ fn handle_client(
     let mut line = String::new();
     let mut subscribed_workspaces = false;
     let mut subscribed_outputs = false;
+    let mut subscribed_windows = false;
     let mut sent_workspaces: Option<String> = None;
     let mut sent_outputs: Option<String> = None;
+    let mut sent_windows: Option<String> = None;
 
     // The first line must be a hello with the right protocol.
     line.clear();
@@ -488,8 +617,10 @@ fn handle_client(
                     &latest,
                     subscribed_workspaces,
                     subscribed_outputs,
+                    subscribed_windows,
                     &mut sent_workspaces,
                     &mut sent_outputs,
+                    &mut sent_windows,
                 );
                 continue;
             }
@@ -501,8 +632,10 @@ fn handle_client(
                 &latest,
                 subscribed_workspaces,
                 subscribed_outputs,
+                subscribed_windows,
                 &mut sent_workspaces,
                 &mut sent_outputs,
+                &mut sent_windows,
             );
             continue;
         }
@@ -531,6 +664,7 @@ fn handle_client(
                 match topic {
                     proto::Topic::Workspaces => subscribed_workspaces = true,
                     proto::Topic::Outputs => subscribed_outputs = true,
+                    proto::Topic::Windows => subscribed_windows = true,
                 }
                 answer(&mut writer, &proto::sub_ack(&id));
                 flush_pending(
@@ -538,8 +672,10 @@ fn handle_client(
                     &latest,
                     subscribed_workspaces,
                     subscribed_outputs,
+                    subscribed_windows,
                     &mut sent_workspaces,
                     &mut sent_outputs,
+                    &mut sent_windows,
                 );
             }
             Ok(proto::Request::Req { id, cmd, args }) => {
@@ -564,8 +700,10 @@ fn handle_client(
                     &latest,
                     subscribed_workspaces,
                     subscribed_outputs,
+                    subscribed_windows,
                     &mut sent_workspaces,
                     &mut sent_outputs,
+                    &mut sent_windows,
                 );
             }
             Err(error) => {
@@ -583,8 +721,10 @@ fn handle_client(
             &latest,
             subscribed_workspaces,
             subscribed_outputs,
+            subscribed_windows,
             &mut sent_workspaces,
             &mut sent_outputs,
+            &mut sent_windows,
         );
     }
 }
@@ -781,6 +921,50 @@ mod tests {
         assert_eq!(code, EXIT_OK);
         assert!(bytes.is_empty());
         assert_eq!(runner.recorded().len(), 1);
+    }
+
+    #[test]
+    fn serve_store_tags_windows_snapshots() {
+        let latest = Mutex::new(Latest::default());
+        store(
+            &latest,
+            None,
+            None,
+            Some(r#"{"data":[{"id":"11"}]}"#.to_string()),
+        );
+        let guard = latest.lock().unwrap();
+        let line = guard.windows.as_ref().expect("windows stored");
+        let value: serde_json::Value = serde_json::from_str(line).unwrap();
+        assert_eq!(value["topic"], "windows");
+        assert_eq!(value["event"], "windows");
+        assert_eq!(value["data"][0]["id"], "11");
+    }
+
+    #[test]
+    fn serve_request_window_focus_runs_niri_action() {
+        let runner = FakeRunner::new();
+        runner.statuses.lock().unwrap().push_back(Some(0));
+        let (code, _) = run_request(
+            &runner,
+            Backend::Niri,
+            "window-focus",
+            &serde_json::json!({"id": "11"}),
+        );
+        assert_eq!(code, EXIT_OK);
+        assert_eq!(runner.recorded().len(), 1);
+    }
+
+    #[test]
+    fn serve_request_scratchpad_toggle_is_unsupported_on_niri() {
+        let runner = FakeRunner::new();
+        let (code, _) = run_request(
+            &runner,
+            Backend::Niri,
+            "scratchpad-toggle",
+            &serde_json::json!({"name": "spotify"}),
+        );
+        assert_eq!(code, EXIT_UNSUPPORTED);
+        assert!(runner.recorded().is_empty());
     }
 
     #[test]
