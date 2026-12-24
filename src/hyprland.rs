@@ -309,6 +309,135 @@ pub fn outputs(runner: &dyn Runner, out: &mut dyn Write) -> i32 {
     }
 }
 
+/// Reshape `hyprctl -j clients` into the
+/// `{"event":"windows","data":[...]}` snapshot the shell parses.
+/// A client whose `workspace.name` starts with `special:` carries the rest
+/// as `scratchpad`; it is `visible` when a monitor shows that special
+/// workspace, while a `special:` name with an empty rest is a normal
+/// window with `visible` false. Windows on normal workspaces have an
+/// empty `scratchpad` and `visible` true; `focused` follows the active
+/// window address. Clients without an address are skipped. Returns `None`
+/// when the clients query is not a JSON array; a failed monitors query
+/// leaves every output empty and a missing active window leaves every
+/// window unfocused instead of failing the snapshot.
+pub fn normalize_windows(
+    clients_json: &str,
+    monitors_json: &str,
+    active_address: &str,
+) -> Option<String> {
+    let clients: Vec<serde_json::Value> = serde_json::from_str(clients_json.trim()).ok()?;
+    let monitors: Vec<serde_json::Value> =
+        serde_json::from_str(monitors_json.trim()).unwrap_or_default();
+    let mut data = Vec::new();
+    for client in &clients {
+        let id = string_field(client, "address");
+        if id.is_empty() || !model::is_valid_window_id(&id) {
+            continue;
+        }
+        let workspace_name = client
+            .get("workspace")
+            .and_then(|workspace| workspace.get("name"))
+            .and_then(|name| name.as_str())
+            .unwrap_or("");
+        let (scratchpad, visible) = match workspace_name.strip_prefix("special:") {
+            None => (String::new(), true),
+            Some("") => (String::new(), false),
+            Some(rest) => (
+                rest.to_string(),
+                monitors.iter().any(|monitor| {
+                    monitor
+                        .get("specialWorkspace")
+                        .and_then(|special| special.get("name"))
+                        .and_then(|name| name.as_str())
+                        .is_some_and(|name| name == workspace_name)
+                }),
+            ),
+        };
+        let monitor_id = int_field(client, "monitor").unwrap_or(-1);
+        let output = monitors
+            .iter()
+            .find_map(|monitor| {
+                if int_field(monitor, "id") == Some(monitor_id) {
+                    Some(string_field(monitor, "name"))
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_default();
+        data.push(serde_json::json!({
+            "id": id,
+            "app_id": string_field(client, "class"),
+            "title": string_field(client, "title"),
+            "output": output,
+            "focused": id == active_address,
+            "scratchpad": scratchpad,
+            "visible": visible,
+        }));
+    }
+    let mut snapshot = serde_json::Map::new();
+    snapshot.insert("event".to_string(), serde_json::Value::from("windows"));
+    snapshot.insert("data".to_string(), serde_json::Value::from(data));
+    Some(serde_json::Value::Object(snapshot).to_string())
+}
+
+/// Take one normalized windows snapshot. The active window query may
+/// fail when nothing is focused; then every window reads unfocused.
+pub fn snapshot_windows(runner: &dyn Runner) -> Option<String> {
+    let clients = query(runner, &["-j", "clients"])?;
+    let monitors = query(runner, &["-j", "monitors"]).unwrap_or_else(|| "[]".to_string());
+    let active = query(runner, &["-j", "activewindow"])
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(text.trim()).ok())
+        .and_then(|window| {
+            window
+                .get("address")
+                .and_then(|id| id.as_str())
+                .map(str::to_string)
+        })
+        .unwrap_or_default();
+    normalize_windows(&clients, &monitors, &active)
+}
+
+/// Print the normalized windows snapshot. Exits 4 when Hyprland
+/// answers the clients query with unusable JSON.
+pub fn windows(runner: &dyn Runner, out: &mut dyn Write) -> i32 {
+    match snapshot_windows(runner) {
+        Some(snapshot) => {
+            let _ = writeln!(out, "{snapshot}");
+            EXIT_OK
+        }
+        None => failed("hyprctl clients gave no snapshot"),
+    }
+}
+
+/// Toggle the named scratchpad after validating the name: Hyprland
+/// shows a scratchpad on its special workspace.
+pub fn scratchpad_toggle(runner: &dyn Runner, out: &mut dyn Write, name: &str) -> i32 {
+    let _ = out;
+    if !model::is_valid_scratchpad_name(name) {
+        eprintln!("noir-compat: invalid scratchpad name: {name}");
+        return EXIT_USAGE;
+    }
+    succeeded(
+        runner,
+        "hyprctl",
+        &["dispatch", "togglespecialworkspace", name],
+    )
+}
+
+/// Focus one window after validating the id.
+pub fn window_focus(runner: &dyn Runner, out: &mut dyn Write, id: &str) -> i32 {
+    let _ = out;
+    if !model::is_valid_window_id(id) {
+        eprintln!("noir-compat: invalid window id: {id}");
+        return EXIT_USAGE;
+    }
+    succeeded(
+        runner,
+        "hyprctl",
+        &["dispatch", "focuswindow", &format!("address:{id}")],
+    )
+}
+
 /// Print the normalized focused window. The geometry comes from `at`
 /// and `size`, and the output is the monitor name looked up from the
 /// window's monitor id. Exits 4 when no window is focused.
@@ -497,6 +626,70 @@ pub fn socket_path(
     }
 }
 
+/// True when one socket2 line carries a window change the shell shows:
+/// an opened, closed, moved or retitled window, a focus move, or a
+/// workspace switch that shows or hides a scratchpad. Unknown lines
+/// never trigger a new snapshot.
+pub fn window_event_requests_snapshot(line: &str) -> bool {
+    let Some((name, _)) = line.trim().split_once(">>") else {
+        return false;
+    };
+    [
+        "openwindow",
+        "closewindow",
+        "movewindow",
+        "movewindowv2",
+        "windowtitle",
+        "activewindow",
+        "workspace",
+        "workspacev2",
+        "activespecial",
+    ]
+    .contains(&name)
+}
+
+/// Relay one socket2 stream: after each window event take a snapshot
+/// and hand it to `sink`, which prints or stores only changed lines.
+/// Split from [`subscribe_windows`] so tests replay fixture lines
+/// without a socket.
+pub fn relay_window_event_lines(
+    reader: impl BufRead,
+    runner: &dyn Runner,
+    sink: &mut dyn FnMut(Option<String>),
+) {
+    for line in reader.lines() {
+        let Ok(text) = line else {
+            break;
+        };
+        if !window_event_requests_snapshot(&text) {
+            continue;
+        }
+        sink(snapshot_windows(runner));
+    }
+}
+
+/// Print one windows snapshot at once, then one after each window
+/// event, never two equal snapshots in a row. A missing socket exits
+/// 4 with one line on stderr.
+pub fn subscribe_windows(runner: &dyn Runner, out: &mut dyn Write) -> i32 {
+    let mut last: Option<String> = None;
+    emit_snapshot_changed(out, &mut last, snapshot_windows(runner));
+    let path = socket_path(
+        std::env::var("XDG_RUNTIME_DIR").ok().as_deref(),
+        std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok().as_deref(),
+    );
+    let Some(path) = path else {
+        return failed("hyprland socket has no path");
+    };
+    let Ok(stream) = std::os::unix::net::UnixStream::connect(&path) else {
+        return failed("hyprland socket is unreachable");
+    };
+    relay_window_event_lines(std::io::BufReader::new(stream), runner, &mut |snapshot| {
+        emit_snapshot_changed(out, &mut last, snapshot);
+    });
+    failed("hyprland socket stream ended")
+}
+
 /// True when one socket2 line carries a change the shell shows.
 /// `workspacev2` is the current Hyprland name for the same event as
 /// `workspace`. Unknown lines never trigger a new snapshot.
@@ -602,10 +795,7 @@ pub fn subscribe(runner: &dyn Runner, out: &mut dyn Write, topic: SubscribeTopic
     match topic {
         SubscribeTopic::Workspaces => subscribe_workspaces(runner, out),
         SubscribeTopic::Outputs => subscribe_outputs(runner, out),
-        SubscribeTopic::Windows => {
-            eprintln!("noir-compat: subscribe windows is not supported on hyprland");
-            EXIT_UNSUPPORTED
-        }
+        SubscribeTopic::Windows => subscribe_windows(runner, out),
     }
 }
 
@@ -620,6 +810,9 @@ mod tests {
     const MON_FIXTURE: &str = include_str!("../tests/fixtures/hyprland/monitors.json");
     const WIN_FIXTURE: &str = include_str!("../tests/fixtures/hyprland/activewindow.json");
     const EVENTS_FIXTURE: &str = include_str!("../tests/fixtures/hyprland/event-stream.txt");
+    const CLIENTS_FIXTURE: &str = include_str!("../tests/fixtures/hyprland/clients.json");
+    const MON_SPECIAL_FIXTURE: &str =
+        include_str!("../tests/fixtures/hyprland/monitors-special.json");
 
     struct FakeRunner {
         calls: RefCell<Vec<(String, Vec<String>)>>,
@@ -995,6 +1188,131 @@ mod tests {
     }
 
     #[test]
+    fn hyprland_windows_normalizes_clients_and_scratchpads() {
+        let line = normalize_windows(CLIENTS_FIXTURE, MON_FIXTURE, "0xabc123")
+            .expect("clients fixture normalizes");
+        let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(value["event"], "windows");
+        let data = value["data"].as_array().unwrap();
+        assert_eq!(data.len(), 4);
+        assert_eq!(data[0]["id"], "0xabc123");
+        assert_eq!(data[0]["app_id"], "org.example.editor");
+        assert_eq!(data[0]["title"], "Example Note");
+        assert_eq!(data[0]["output"], "DP-1");
+        assert_eq!(data[0]["focused"], true);
+        assert_eq!(data[0]["scratchpad"], "");
+        assert_eq!(data[0]["visible"], true);
+        assert_eq!(data[1]["focused"], false);
+        assert_eq!(data[2]["scratchpad"], "spotify");
+        assert_eq!(data[2]["visible"], false);
+        assert_eq!(data[3]["scratchpad"], "");
+        assert_eq!(data[3]["visible"], false);
+    }
+
+    #[test]
+    fn hyprland_windows_shows_scratchpad_on_its_monitor() {
+        let line = normalize_windows(CLIENTS_FIXTURE, MON_SPECIAL_FIXTURE, "")
+            .expect("clients fixture normalizes");
+        let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+        let data = value["data"].as_array().unwrap();
+        assert_eq!(data[2]["scratchpad"], "spotify");
+        assert_eq!(data[2]["visible"], true);
+        assert_eq!(data[2]["focused"], false);
+    }
+
+    #[test]
+    fn hyprland_windows_skips_clients_without_address() {
+        let raw = r#"[{"title":"No Address"},{"address":"","title":"Empty"}]"#;
+        let line = normalize_windows(raw, MON_FIXTURE, "").expect("empty data normalizes");
+        let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(value["data"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn hyprland_windows_rejects_unusable_json() {
+        assert!(normalize_windows("not json", MON_FIXTURE, "").is_none());
+        assert!(normalize_windows("[]", "not json", "").is_some());
+        assert!(normalize_windows("", MON_FIXTURE, "").is_none());
+    }
+
+    #[test]
+    fn hyprland_scratchpad_toggle_dispatches() {
+        let runner = FakeRunner::new();
+        runner.statuses.borrow_mut().push_back(Some(0));
+        let mut out = Vec::new();
+        assert_eq!(scratchpad_toggle(&runner, &mut out, "spotify"), 0);
+        assert_eq!(
+            runner.recorded(),
+            vec![(
+                "hyprctl".to_string(),
+                vec![
+                    "dispatch".to_string(),
+                    "togglespecialworkspace".to_string(),
+                    "spotify".to_string(),
+                ],
+            )],
+        );
+        assert_eq!(scratchpad_toggle(&runner, &mut out, "has space"), 2);
+        assert_eq!(runner.recorded().len(), 1);
+    }
+
+    #[test]
+    fn hyprland_window_focus_dispatches_address() {
+        let runner = FakeRunner::new();
+        runner.statuses.borrow_mut().push_back(Some(0));
+        let mut out = Vec::new();
+        assert_eq!(window_focus(&runner, &mut out, "0xabc123"), 0);
+        assert_eq!(
+            runner.recorded(),
+            vec![(
+                "hyprctl".to_string(),
+                vec![
+                    "dispatch".to_string(),
+                    "focuswindow".to_string(),
+                    "address:0xabc123".to_string(),
+                ],
+            )],
+        );
+        assert_eq!(window_focus(&runner, &mut out, "has space"), 2);
+    }
+
+    #[test]
+    fn hyprland_window_events_request_snapshot_for_window_lines() {
+        for line in [
+            "openwindow>>0xabc123,1,org.example.editor,Example Note",
+            "closewindow>>0xabc123",
+            "movewindow>>0xabc123,1",
+            "movewindowv2>>0xabc123,1,Example Note",
+            "windowtitle>>0xabc123,Example Note",
+            "activewindow>>org.example.editor,Example Note",
+            "workspace>>1",
+            "activespecial>>special:spotify,DP-1",
+        ] {
+            assert!(window_event_requests_snapshot(line), "{line}");
+        }
+        assert!(!window_event_requests_snapshot("focusedmon>>DP-1,0"));
+        assert!(!window_event_requests_snapshot("not an event"));
+        assert!(!window_event_requests_snapshot(""));
+    }
+
+    #[test]
+    fn hyprland_relay_windows_prints_first_then_changes() {
+        let runner = FakeRunner::new();
+        for snapshot in [CLIENTS_FIXTURE, MON_FIXTURE, WIN_FIXTURE] {
+            runner.push_output(0, snapshot);
+        }
+        let mut printed: Vec<u8> = Vec::new();
+        let mut last = None;
+        emit_snapshot_changed(&mut printed, &mut last, snapshot_windows(&runner));
+        let reader = std::io::Cursor::new("openwindow>>0x1,2,c,Window Title\nnot an event\n");
+        relay_window_event_lines(reader, &runner, &mut |snapshot| {
+            emit_snapshot_changed(&mut printed, &mut last, snapshot);
+        });
+        let text = String::from_utf8(printed).unwrap();
+        assert_eq!(text.lines().count(), 1);
+    }
+
+    #[test]
     fn hyprland_subscribe_outputs_polls_and_dedups() {
         let changed = MON_FIXTURE.replace("\"DP-1\"", "\"eDP-1\"");
         let runner = FakeRunner::new();
@@ -1009,10 +1327,13 @@ mod tests {
     }
 
     #[test]
-    fn hyprland_subscribe_windows_is_unsupported() {
+    fn hyprland_subscribe_windows_prints_first_then_fails_without_socket() {
         let runner = FakeRunner::new();
+        for snapshot in [CLIENTS_FIXTURE, MON_FIXTURE, WIN_FIXTURE] {
+            runner.push_output(0, snapshot);
+        }
         let mut out = Vec::new();
-        assert_eq!(subscribe(&runner, &mut out, SubscribeTopic::Windows), 3);
-        assert!(out.is_empty());
+        assert_eq!(subscribe(&runner, &mut out, SubscribeTopic::Windows), 4);
+        assert_eq!(String::from_utf8(out).unwrap().lines().count(), 1);
     }
 }

@@ -270,6 +270,142 @@ pub fn outputs(runner: &dyn Runner, out: &mut dyn Write) -> i32 {
     }
 }
 
+/// The window id as a decimal string. Niri reports integer ids;
+/// items without one are skipped.
+fn window_id(item: &serde_json::Value) -> Option<String> {
+    match item.get("id") {
+        Some(serde_json::Value::Number(number)) => Some(number.to_string()),
+        Some(serde_json::Value::String(text)) if !text.is_empty() => Some(text.clone()),
+        _ => None,
+    }
+}
+
+/// Reshape `niri msg --json windows` into the
+/// `{"event":"windows","data":[...]}` snapshot the shell parses.
+/// `output` comes from the window's workspace; a null `workspace_id`
+/// leaves it empty. Niri has no scratchpads, so `scratchpad` stays
+/// empty and `visible` is always true. Items without an id are
+/// skipped. Returns `None` when either query is not a JSON array.
+pub fn normalize_windows(windows_json: &str, workspaces_json: &str) -> Option<String> {
+    let windows: Vec<serde_json::Value> = serde_json::from_str(windows_json.trim()).ok()?;
+    let workspaces: Vec<serde_json::Value> = serde_json::from_str(workspaces_json.trim()).ok()?;
+    let mut data = Vec::new();
+    for window in &windows {
+        let Some(id) = window_id(window) else {
+            continue;
+        };
+        let output = window
+            .get("workspace_id")
+            .and_then(|value| value.as_i64())
+            .and_then(|workspace_id| {
+                workspaces.iter().find_map(|workspace| {
+                    if workspace.get("id").and_then(|value| value.as_i64()) == Some(workspace_id) {
+                        workspace
+                            .get("output")
+                            .and_then(|value| value.as_str())
+                            .map(str::to_string)
+                    } else {
+                        None
+                    }
+                })
+            })
+            .unwrap_or_default();
+        data.push(serde_json::json!({
+            "id": id,
+            "app_id": string_field(window, "app_id"),
+            "title": string_field(window, "title"),
+            "output": output,
+            "focused": bool_field(window, "is_focused"),
+            "scratchpad": "",
+            "visible": true,
+        }));
+    }
+    let mut snapshot = serde_json::Map::new();
+    snapshot.insert("event".to_string(), serde_json::Value::from("windows"));
+    snapshot.insert("data".to_string(), serde_json::Value::from(data));
+    Some(serde_json::Value::Object(snapshot).to_string())
+}
+
+/// Take one normalized windows snapshot, or `None` when Niri answers
+/// either query with unusable JSON.
+pub fn snapshot_windows(runner: &dyn Runner) -> Option<String> {
+    let windows = query(runner, &["msg", "--json", "windows"])?;
+    let workspaces = query(runner, &["msg", "--json", "workspaces"])?;
+    normalize_windows(&windows, &workspaces)
+}
+
+/// Print the normalized windows snapshot. Exits 4 when Niri answers
+/// either query with unusable JSON.
+pub fn windows(runner: &dyn Runner, out: &mut dyn Write) -> i32 {
+    match snapshot_windows(runner) {
+        Some(snapshot) => {
+            let _ = writeln!(out, "{snapshot}");
+            EXIT_OK
+        }
+        None => failed("niri windows gave no snapshot"),
+    }
+}
+
+/// Niri has no scratchpad concept, so toggling one is unsupported.
+/// The shell hides itself on this backend instead of calling.
+pub fn scratchpad_toggle(runner: &dyn Runner, out: &mut dyn Write, name: &str) -> i32 {
+    let _ = runner;
+    let _ = out;
+    let _ = name;
+    eprintln!("noir-compat: scratchpad-toggle is not supported on niri");
+    EXIT_UNSUPPORTED
+}
+
+/// Focus one window after validating the id.
+pub fn window_focus(runner: &dyn Runner, out: &mut dyn Write, id: &str) -> i32 {
+    let _ = out;
+    if !model::is_valid_window_id(id) {
+        eprintln!("noir-compat: invalid window id: {id}");
+        return EXIT_USAGE;
+    }
+    succeeded(
+        runner,
+        "niri",
+        &["msg", "action", "focus-window", "--id", id],
+    )
+}
+
+/// True when one event-stream line carries a window change the shell
+/// shows: a changed set, an activation, or a window opening, closing
+/// or changing focus. Unknown lines never trigger a new snapshot.
+pub fn window_event_requests_snapshot(line: &str) -> bool {
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(line.trim())
+    else {
+        return false;
+    };
+    [
+        "WorkspacesChanged",
+        "WindowOpenedOrChanged",
+        "WindowClosed",
+        "WindowFocusChanged",
+    ]
+    .iter()
+    .any(|key| map.contains_key(*key))
+}
+
+/// Print one windows snapshot at once, then one after each window
+/// change, never two equal snapshots in a row.
+pub fn subscribe_windows(runner: &dyn Runner, out: &mut dyn Write) -> i32 {
+    let mut last: Option<String> = None;
+    emit_snapshot_changed(out, &mut last, snapshot_windows(runner));
+    runner.stream(
+        "niri",
+        &["msg", "--json", "event-stream"],
+        &mut |line: &str| {
+            if !window_event_requests_snapshot(line) {
+                return;
+            }
+            emit_snapshot_changed(out, &mut last, snapshot_windows(runner));
+        },
+    );
+    failed("niri event stream ended")
+}
+
 /// Print the normalized focused window. The geometry is the output
 /// position plus `tile_pos_in_workspace_view` and `window_size`, omitted
 /// for a floating window or a null layout. Exits 4 when no window is
@@ -511,10 +647,7 @@ pub fn subscribe(runner: &dyn Runner, out: &mut dyn Write, topic: SubscribeTopic
     match topic {
         SubscribeTopic::Workspaces => subscribe_workspaces(runner, out),
         SubscribeTopic::Outputs => subscribe_outputs(runner, out),
-        SubscribeTopic::Windows => {
-            eprintln!("noir-compat: subscribe windows is not supported on niri");
-            EXIT_UNSUPPORTED
-        }
+        SubscribeTopic::Windows => subscribe_windows(runner, out),
     }
 }
 
@@ -938,10 +1071,104 @@ mod tests {
     }
 
     #[test]
-    fn niri_subscribe_windows_is_unsupported() {
+    fn niri_windows_maps_output_from_workspaces() {
+        let line = normalize_windows(WIN_FIXTURE, WS_FIXTURE).expect("fixtures normalize");
+        let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(value["event"], "windows");
+        let data = value["data"].as_array().unwrap();
+        assert_eq!(data.len(), 3);
+        assert_eq!(data[0]["id"], "11");
+        assert_eq!(data[0]["app_id"], "org.example.editor");
+        assert_eq!(data[0]["title"], "Example Note");
+        assert_eq!(data[0]["output"], "DP-1");
+        assert_eq!(data[0]["focused"], true);
+        assert_eq!(data[0]["scratchpad"], "");
+        assert_eq!(data[0]["visible"], true);
+        assert_eq!(data[1]["focused"], false);
+        assert_eq!(data[2]["output"], "DP-1");
+        assert_eq!(data[2]["title"], "Example Page");
+    }
+
+    #[test]
+    fn niri_windows_skips_items_without_id_and_null_workspaces() {
+        let raw = r#"[{"title":"No Id"},{"id":7,"title":"No Space","workspace_id":null}]"#;
+        let line = normalize_windows(raw, WS_FIXTURE).expect("partial data normalizes");
+        let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+        let data = value["data"].as_array().unwrap();
+        assert_eq!(data.len(), 1);
+        assert_eq!(data[0]["id"], "7");
+        assert_eq!(data[0]["output"], "");
+    }
+
+    #[test]
+    fn niri_windows_rejects_unusable_json() {
+        assert!(normalize_windows("not json", WS_FIXTURE).is_none());
+        assert!(normalize_windows(WIN_FIXTURE, "not json").is_none());
+        assert!(normalize_windows("", WS_FIXTURE).is_none());
+    }
+
+    #[test]
+    fn niri_window_focus_runs_action() {
+        let runner = FakeRunner::new();
+        runner.statuses.borrow_mut().push_back(Some(0));
+        let mut out = Vec::new();
+        assert_eq!(window_focus(&runner, &mut out, "11"), 0);
+        assert_eq!(
+            runner.recorded(),
+            vec![(
+                "niri".to_string(),
+                vec![
+                    "msg".to_string(),
+                    "action".to_string(),
+                    "focus-window".to_string(),
+                    "--id".to_string(),
+                    "11".to_string(),
+                ],
+            )],
+        );
+        assert_eq!(window_focus(&runner, &mut out, "has space"), 2);
+        assert_eq!(runner.recorded().len(), 1);
+    }
+
+    #[test]
+    fn niri_scratchpad_toggle_is_unsupported() {
         let runner = FakeRunner::new();
         let mut out = Vec::new();
-        assert_eq!(subscribe(&runner, &mut out, SubscribeTopic::Windows), 3);
+        assert_eq!(scratchpad_toggle(&runner, &mut out, "spotify"), 3);
         assert!(out.is_empty());
+        assert!(runner.recorded().is_empty());
+    }
+
+    #[test]
+    fn niri_window_events_include_focus_changes() {
+        for line in [
+            "{\"WindowOpenedOrChanged\":{\"window\":{\"id\":13}}}",
+            "{\"WindowClosed\":{\"id\":13}}",
+            "{\"WindowFocusChanged\":{\"id\":13}}",
+            "{\"WorkspacesChanged\":{\"workspaces\":[]}}",
+        ] {
+            assert!(window_event_requests_snapshot(line), "{line}");
+        }
+        assert!(!window_event_requests_snapshot(
+            "{\"OverviewOpenedOrClosed\":null}"
+        ));
+        assert!(!window_event_requests_snapshot("not json"));
+        assert!(!window_event_requests_snapshot(""));
+    }
+
+    #[test]
+    fn niri_subscribe_windows_prints_first_then_changes() {
+        let runner = FakeRunner::new();
+        runner.push_output(0, WIN_FIXTURE);
+        runner.push_output(0, WS_FIXTURE);
+        runner.push_output(0, WIN_FIXTURE);
+        runner.push_output(0, WS_FIXTURE);
+        runner.streams.borrow_mut().push_back((
+            vec!["{\"WindowFocusChanged\":{\"id\":12}}".to_string()],
+            None,
+        ));
+        let mut out = Vec::new();
+        assert_eq!(subscribe_windows(&runner, &mut out), 4);
+        assert_eq!(String::from_utf8(out).unwrap().lines().count(), 1);
     }
 }

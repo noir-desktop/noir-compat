@@ -5,9 +5,7 @@
 
 use cli::Command;
 use detect::{detect, DetectError};
-use noir_compat::backend::{
-    self, Backend, RealRunner, EXIT_OK, EXIT_UNREACHABLE, EXIT_UNSUPPORTED, EXIT_USAGE,
-};
+use noir_compat::backend::{self, Backend, RealRunner, EXIT_OK, EXIT_UNREACHABLE, EXIT_USAGE};
 use noir_compat::{cli, detect, hyprland, keybinds, niri, serve, umbriel};
 
 fn cmd_detect() -> i32 {
@@ -94,14 +92,6 @@ fn cmd_keybinds_status(handle: &mut dyn std::io::Write, backend: Backend, enable
     }
 }
 
-fn unsupported_on(backend: Backend) -> i32 {
-    eprintln!(
-        "noir-compat: this command is not supported on {}",
-        backend.name()
-    );
-    EXIT_UNSUPPORTED
-}
-
 fn cmd_umbriel(
     runner: &RealRunner,
     handle: &mut dyn std::io::Write,
@@ -159,9 +149,9 @@ fn cmd_niri(
             niri::blur_enabled(runner, handle, if value { "true" } else { "false" })
         }
         Command::Subscribe { topic } => niri::subscribe(runner, handle, topic),
-        Command::Windows | Command::ScratchpadToggle { .. } | Command::WindowFocus { .. } => {
-            unsupported_on(Backend::Niri)
-        }
+        Command::Windows => niri::windows(runner, handle),
+        Command::ScratchpadToggle { name } => niri::scratchpad_toggle(runner, handle, &name),
+        Command::WindowFocus { id } => niri::window_focus(runner, handle, &id),
         Command::KeybindsApply => cmd_keybinds_apply(runner, handle, backend),
         Command::KeybindsList => keybinds::list(runner, backend, handle),
         Command::KeybindsRemove { chord } => cmd_keybinds_remove(runner, handle, backend, &chord),
@@ -196,9 +186,9 @@ fn cmd_hyprland(
             hyprland::blur_enabled(runner, handle, if value { "true" } else { "false" })
         }
         Command::Subscribe { topic } => hyprland::subscribe(runner, handle, topic),
-        Command::Windows | Command::ScratchpadToggle { .. } | Command::WindowFocus { .. } => {
-            unsupported_on(Backend::Hyprland)
-        }
+        Command::Windows => hyprland::windows(runner, handle),
+        Command::ScratchpadToggle { name } => hyprland::scratchpad_toggle(runner, handle, &name),
+        Command::WindowFocus { id } => hyprland::window_focus(runner, handle, &id),
         Command::KeybindsApply => cmd_keybinds_apply(runner, handle, backend),
         Command::KeybindsList => keybinds::list(runner, backend, handle),
         Command::KeybindsRemove { chord } => cmd_keybinds_remove(runner, handle, backend, &chord),
