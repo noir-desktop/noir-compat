@@ -335,6 +335,40 @@ fn run_request(
         (Backend::Umbriel, "window-focus") => {
             crate::umbriel::window_focus(runner, &mut out, &string_arg("id"))
         }
+        (_, "keybinds-apply") => match crate::keybinds::config_home() {
+            Some(home) => {
+                crate::keybinds::apply(runner, backend, &home, &args.to_string(), &mut out)
+            }
+            None => {
+                eprintln!("noir-compat: XDG_CONFIG_HOME is not set");
+                crate::backend::EXIT_UNREACHABLE
+            }
+        },
+        (_, "keybinds-list") => crate::keybinds::list(runner, backend, &mut out),
+        (_, "keybinds-remove") => match crate::keybinds::config_home() {
+            Some(home) => crate::keybinds::remove(backend, &home, &string_arg("chord"), &mut out),
+            None => {
+                eprintln!("noir-compat: XDG_CONFIG_HOME is not set");
+                crate::backend::EXIT_UNREACHABLE
+            }
+        },
+        (_, "keybinds-include-status") => match crate::keybinds::config_home() {
+            Some(home) => crate::keybinds::include_status(backend, &home, &mut out),
+            None => {
+                eprintln!("noir-compat: XDG_CONFIG_HOME is not set");
+                crate::backend::EXIT_UNREACHABLE
+            }
+        },
+        (_, "keybinds-enable-include") => match crate::keybinds::config_home() {
+            Some(home) => crate::keybinds::enable_include(backend, &home, &mut out),
+            None => {
+                eprintln!("noir-compat: XDG_CONFIG_HOME is not set");
+                crate::backend::EXIT_UNREACHABLE
+            }
+        },
+        (_, "shortcuts-inhibit-toggle") => {
+            crate::keybinds::shortcuts_inhibit_toggle(runner, backend, &mut out)
+        }
         (_, _) => {
             eprintln!("noir-compat: unsupported command: {cmd}");
             crate::backend::EXIT_UNSUPPORTED

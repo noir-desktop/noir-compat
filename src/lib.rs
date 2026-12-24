@@ -7,6 +7,7 @@ pub mod backend;
 pub mod cli;
 pub mod detect;
 pub mod hyprland;
+pub mod keybinds;
 pub mod model;
 pub mod niri;
 pub mod proto;

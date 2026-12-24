@@ -3,7 +3,7 @@
 //! Shape and value errors both report usage: nothing reaches a compositor
 //! command before every argument validates.
 
-use crate::model;
+use crate::{keybinds, model};
 
 /// One validated CLI invocation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,6 +22,12 @@ pub enum Command {
     Windows,
     ScratchpadToggle { name: String },
     WindowFocus { id: String },
+    KeybindsApply,
+    KeybindsList,
+    KeybindsRemove { chord: String },
+    KeybindsIncludeStatus,
+    KeybindsEnableInclude,
+    ShortcutsInhibitToggle,
     Subscribe { topic: SubscribeTopic },
 }
 
@@ -65,13 +71,15 @@ pub fn parse(argv: &[String]) -> Result<Command, String> {
         "windows" if rest.is_empty() => Ok(Command::Windows),
         "scratchpad-toggle" => parse_scratchpad_toggle(rest),
         "window-focus" => parse_window_focus(rest),
+        "keybinds" => parse_keybinds(rest),
+        "shortcuts-inhibit-toggle" if rest.is_empty() => Ok(Command::ShortcutsInhibitToggle),
         "subscribe" => parse_subscribe(rest),
         _ => Err(usage()),
     }
 }
 
 fn usage() -> String {
-    "usage: noir-compat <detect|capabilities|serve|workspaces|outputs|focused-window|workspace-switch|session-quit|output-position|corner-radius|blur-enabled|windows|scratchpad-toggle|window-focus|subscribe> [args]".to_string()
+    "usage: noir-compat <detect|capabilities|serve|workspaces|outputs|focused-window|workspace-switch|session-quit|output-position|corner-radius|blur-enabled|windows|scratchpad-toggle|window-focus|keybinds|shortcuts-inhibit-toggle|subscribe> [args]".to_string()
 }
 
 fn parse_switch(rest: &[&str]) -> Result<Command, String> {
@@ -151,6 +159,23 @@ fn parse_window_focus(rest: &[&str]) -> Result<Command, String> {
         return Err(format!("noir-compat: invalid window id: {id}"));
     }
     Err(usage())
+}
+
+fn parse_keybinds(rest: &[&str]) -> Result<Command, String> {
+    let [sub, extra @ ..] = rest else {
+        return Err(usage());
+    };
+    match (*sub, extra) {
+        ("apply", []) => Ok(Command::KeybindsApply),
+        ("list", []) => Ok(Command::KeybindsList),
+        ("remove", [chord]) => match keybinds::parse_chord(chord) {
+            Some(valid) => Ok(Command::KeybindsRemove { chord: valid }),
+            None => Err(format!("noir-compat: invalid chord: {chord}")),
+        },
+        ("include-status", []) => Ok(Command::KeybindsIncludeStatus),
+        ("enable-include", []) => Ok(Command::KeybindsEnableInclude),
+        _ => Err(usage()),
+    }
 }
 
 fn parse_subscribe(rest: &[&str]) -> Result<Command, String> {

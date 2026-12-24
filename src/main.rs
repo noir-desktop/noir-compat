@@ -8,7 +8,7 @@ use detect::{detect, DetectError};
 use noir_compat::backend::{
     self, Backend, RealRunner, EXIT_OK, EXIT_UNREACHABLE, EXIT_UNSUPPORTED, EXIT_USAGE,
 };
-use noir_compat::{cli, detect, hyprland, niri, serve, umbriel};
+use noir_compat::{cli, detect, hyprland, keybinds, niri, serve, umbriel};
 
 fn cmd_detect() -> i32 {
     match detect() {
@@ -46,6 +46,54 @@ fn cmd_capabilities() -> i32 {
     }
 }
 
+fn keybinds_home() -> Option<std::path::PathBuf> {
+    match keybinds::config_home() {
+        Some(home) => Some(home),
+        None => {
+            eprintln!("noir-compat: XDG_CONFIG_HOME is not set");
+            None
+        }
+    }
+}
+
+fn cmd_keybinds_apply(
+    runner: &RealRunner,
+    handle: &mut dyn std::io::Write,
+    backend: Backend,
+) -> i32 {
+    let Some(home) = keybinds_home() else {
+        return EXIT_UNREACHABLE;
+    };
+    let Some(input) = keybinds::read_stdin() else {
+        eprintln!("noir-compat: invalid keybinds document");
+        return EXIT_USAGE;
+    };
+    keybinds::apply(runner, backend, &home, &input, handle)
+}
+
+fn cmd_keybinds_remove(
+    _runner: &RealRunner,
+    handle: &mut dyn std::io::Write,
+    backend: Backend,
+    chord: &str,
+) -> i32 {
+    let Some(home) = keybinds_home() else {
+        return EXIT_UNREACHABLE;
+    };
+    keybinds::remove(backend, &home, chord, handle)
+}
+
+fn cmd_keybinds_status(handle: &mut dyn std::io::Write, backend: Backend, enable: bool) -> i32 {
+    let Some(home) = keybinds_home() else {
+        return EXIT_UNREACHABLE;
+    };
+    if enable {
+        keybinds::enable_include(backend, &home, handle)
+    } else {
+        keybinds::include_status(backend, &home, handle)
+    }
+}
+
 fn unsupported_on(backend: Backend) -> i32 {
     eprintln!(
         "noir-compat: this command is not supported on {}",
@@ -54,7 +102,12 @@ fn unsupported_on(backend: Backend) -> i32 {
     EXIT_UNSUPPORTED
 }
 
-fn cmd_umbriel(runner: &RealRunner, handle: &mut dyn std::io::Write, command: Command) -> i32 {
+fn cmd_umbriel(
+    runner: &RealRunner,
+    handle: &mut dyn std::io::Write,
+    backend: Backend,
+    command: Command,
+) -> i32 {
     match command {
         Command::Workspaces => umbriel::workspaces(runner, handle),
         Command::Outputs => umbriel::outputs(runner, handle),
@@ -74,11 +127,24 @@ fn cmd_umbriel(runner: &RealRunner, handle: &mut dyn std::io::Write, command: Co
         Command::Windows => umbriel::windows(runner, handle),
         Command::ScratchpadToggle { name } => umbriel::scratchpad_toggle(runner, handle, &name),
         Command::WindowFocus { id } => umbriel::window_focus(runner, handle, &id),
+        Command::KeybindsApply => cmd_keybinds_apply(runner, handle, backend),
+        Command::KeybindsList => keybinds::list(runner, backend, handle),
+        Command::KeybindsRemove { chord } => cmd_keybinds_remove(runner, handle, backend, &chord),
+        Command::KeybindsIncludeStatus => cmd_keybinds_status(handle, backend, false),
+        Command::KeybindsEnableInclude => cmd_keybinds_status(handle, backend, true),
+        Command::ShortcutsInhibitToggle => {
+            keybinds::shortcuts_inhibit_toggle(runner, backend, handle)
+        }
         Command::Serve | Command::Detect | Command::Capabilities => EXIT_USAGE,
     }
 }
 
-fn cmd_niri(runner: &RealRunner, handle: &mut dyn std::io::Write, command: Command) -> i32 {
+fn cmd_niri(
+    runner: &RealRunner,
+    handle: &mut dyn std::io::Write,
+    backend: Backend,
+    command: Command,
+) -> i32 {
     match command {
         Command::Workspaces => niri::workspaces(runner, handle),
         Command::Outputs => niri::outputs(runner, handle),
@@ -96,11 +162,24 @@ fn cmd_niri(runner: &RealRunner, handle: &mut dyn std::io::Write, command: Comma
         Command::Windows | Command::ScratchpadToggle { .. } | Command::WindowFocus { .. } => {
             unsupported_on(Backend::Niri)
         }
+        Command::KeybindsApply => cmd_keybinds_apply(runner, handle, backend),
+        Command::KeybindsList => keybinds::list(runner, backend, handle),
+        Command::KeybindsRemove { chord } => cmd_keybinds_remove(runner, handle, backend, &chord),
+        Command::KeybindsIncludeStatus => cmd_keybinds_status(handle, backend, false),
+        Command::KeybindsEnableInclude => cmd_keybinds_status(handle, backend, true),
+        Command::ShortcutsInhibitToggle => {
+            keybinds::shortcuts_inhibit_toggle(runner, backend, handle)
+        }
         Command::Serve | Command::Detect | Command::Capabilities => EXIT_USAGE,
     }
 }
 
-fn cmd_hyprland(runner: &RealRunner, handle: &mut dyn std::io::Write, command: Command) -> i32 {
+fn cmd_hyprland(
+    runner: &RealRunner,
+    handle: &mut dyn std::io::Write,
+    backend: Backend,
+    command: Command,
+) -> i32 {
     match command {
         Command::Workspaces => hyprland::workspaces(runner, handle),
         Command::Outputs => hyprland::outputs(runner, handle),
@@ -119,6 +198,14 @@ fn cmd_hyprland(runner: &RealRunner, handle: &mut dyn std::io::Write, command: C
         Command::Subscribe { topic } => hyprland::subscribe(runner, handle, topic),
         Command::Windows | Command::ScratchpadToggle { .. } | Command::WindowFocus { .. } => {
             unsupported_on(Backend::Hyprland)
+        }
+        Command::KeybindsApply => cmd_keybinds_apply(runner, handle, backend),
+        Command::KeybindsList => keybinds::list(runner, backend, handle),
+        Command::KeybindsRemove { chord } => cmd_keybinds_remove(runner, handle, backend, &chord),
+        Command::KeybindsIncludeStatus => cmd_keybinds_status(handle, backend, false),
+        Command::KeybindsEnableInclude => cmd_keybinds_status(handle, backend, true),
+        Command::ShortcutsInhibitToggle => {
+            keybinds::shortcuts_inhibit_toggle(runner, backend, handle)
         }
         Command::Serve | Command::Detect | Command::Capabilities => EXIT_USAGE,
     }
@@ -140,9 +227,9 @@ fn cmd_compositor(command: Command) -> i32 {
     let stdout = std::io::stdout();
     let mut handle = stdout.lock();
     match backend {
-        Backend::Umbriel => cmd_umbriel(&runner, &mut handle, command),
-        Backend::Niri => cmd_niri(&runner, &mut handle, command),
-        Backend::Hyprland => cmd_hyprland(&runner, &mut handle, command),
+        Backend::Umbriel => cmd_umbriel(&runner, &mut handle, backend, command),
+        Backend::Niri => cmd_niri(&runner, &mut handle, backend, command),
+        Backend::Hyprland => cmd_hyprland(&runner, &mut handle, backend, command),
         Backend::Unknown => EXIT_UNREACHABLE,
     }
 }
