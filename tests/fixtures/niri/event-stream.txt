@@ -1,0 +1,5 @@
+{"WorkspacesChanged":{"workspaces":[]}}
+{"WorkspaceActivated":{"focused":true,"id":2}}
+{"WindowOpenedOrChanged":{"window":{"id":13}}}
+{"WindowClosed":{"id":13}}
+{"OverviewOpenedOrClosed":null}
