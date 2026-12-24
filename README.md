@@ -1,0 +1,29 @@
+# noir-compat
+
+One CLI between `noir-shell` and the compositor. It speaks the IPC of
+Umbriel, Niri and Hyprland and prints one normalized JSON, so no QML file
+calls a compositor CLI directly and the shell runs on all three.
+
+## Commands
+
+- `noir-compat detect` prints `umbriel`, `niri`, `hyprland` or `unknown`.
+  Detection order: `NOIR_COMPOSITOR` wins when set, then `NIRI_SOCKET`,
+  then `HYPRLAND_INSTANCE_SIGNATURE`, otherwise `umbriel workspaces` must
+  exit 0 within one second. Exit code is 0, except `unknown` which exits 4.
+- `noir-compat capabilities` prints one JSON object
+  `{"compositor":"…","corner_radius":bool,"output_position":bool,"workspace_events":bool,"blur_switch":bool,"keybinds":bool,"keybinds_list":bool,"shortcuts_inhibit":bool}`.
+  Umbriel reports every flag true; Niri and Hyprland report true for
+  `output_position`, `workspace_events` and writing the generated keybind
+  file, plus live bind listing on Hyprland only. Backend `unknown` reports
+  every flag false. Exit code is always 0.
+
+Exit codes are stable: `0` ok, `2` usage, `3` unsupported, `4` compositor
+unreachable. On backend `unknown`, every compositor command exits 4.
+
+## Notes
+
+- The CLI only runs compositor commands and, from a later task, listens on
+  one local Unix socket. It sends nothing over the network.
+- Install: build with `cargo build --release` and put `noir-compat` on `PATH`.
+- A local daemon (`noir-compat serve`) and the workspace, output, focus,
+  keybind and window commands arrive in later tasks of the compat plan.
