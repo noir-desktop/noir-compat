@@ -7,7 +7,7 @@
 use std::io::Write;
 use std::time::Duration;
 
-use crate::backend::{Runner, EXIT_OK, EXIT_UNREACHABLE, EXIT_USAGE};
+use crate::backend::{emit_snapshot_changed, Runner, EXIT_OK, EXIT_UNREACHABLE, EXIT_USAGE};
 use crate::cli::SubscribeTopic;
 use crate::model;
 
@@ -216,13 +216,7 @@ pub fn subscribe(runner: &dyn Runner, out: &mut dyn Write, topic: SubscribeTopic
     if topic == SubscribeTopic::Windows {
         let mut last: Option<String> = None;
         runner.stream("umbriel", &["subscribe", name], &mut |line: &str| {
-            let Some(snapshot) = model::normalize_windows_snapshot(line) else {
-                return;
-            };
-            if last.as_ref() != Some(&snapshot) {
-                let _ = writeln!(out, "{snapshot}");
-                last = Some(snapshot);
-            }
+            emit_snapshot_changed(out, &mut last, model::normalize_windows_snapshot(line));
         });
     } else {
         runner.stream("umbriel", &["subscribe", name], &mut |line: &str| {

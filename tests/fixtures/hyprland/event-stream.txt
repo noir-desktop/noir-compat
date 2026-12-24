@@ -1,0 +1,12 @@
+workspace>>1
+createworkspace>>3
+destroyworkspace>>2
+focusedmon>>DP-1,0
+openwindow>>0xdef456,1,org.example.term,Example Shell
+closewindow>>0xdef456
+movewindow>>0xdef456,2
+monitoradded>>HDMI-A-1
+monitorremoved>>HDMI-A-1
+configreloaded>>
+somefutureevent>>payload
+not an event line

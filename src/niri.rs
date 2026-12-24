@@ -8,7 +8,9 @@
 use std::io::Write;
 use std::time::Duration;
 
-use crate::backend::{Runner, EXIT_OK, EXIT_UNREACHABLE, EXIT_UNSUPPORTED, EXIT_USAGE};
+use crate::backend::{
+    emit_snapshot_changed, Runner, EXIT_OK, EXIT_UNREACHABLE, EXIT_UNSUPPORTED, EXIT_USAGE,
+};
 use crate::cli::SubscribeTopic;
 use crate::model;
 
@@ -453,10 +455,7 @@ pub fn event_requests_snapshot(line: &str) -> bool {
 /// never two equal snapshots in a row.
 pub fn subscribe_workspaces(runner: &dyn Runner, out: &mut dyn Write) -> i32 {
     let mut last: Option<String> = None;
-    if let Some(snapshot) = snapshot_workspaces(runner) {
-        let _ = writeln!(out, "{snapshot}");
-        last = Some(snapshot);
-    }
+    emit_snapshot_changed(out, &mut last, snapshot_workspaces(runner));
     runner.stream(
         "niri",
         &["msg", "--json", "event-stream"],
@@ -464,26 +463,14 @@ pub fn subscribe_workspaces(runner: &dyn Runner, out: &mut dyn Write) -> i32 {
             if !event_requests_snapshot(line) {
                 return;
             }
-            let Some(snapshot) = snapshot_workspaces(runner) else {
-                return;
-            };
-            if last.as_ref() != Some(&snapshot) {
-                let _ = writeln!(out, "{snapshot}");
-                last = Some(snapshot);
-            }
+            emit_snapshot_changed(out, &mut last, snapshot_workspaces(runner));
         },
     );
     failed("niri event stream ended")
 }
 
 fn poll_outputs_once(runner: &dyn Runner, out: &mut dyn Write, last: &mut Option<String>) {
-    let Some(snapshot) = snapshot_outputs(runner) else {
-        return;
-    };
-    if last.as_ref() != Some(&snapshot) {
-        let _ = writeln!(out, "{snapshot}");
-        *last = Some(snapshot);
-    }
+    emit_snapshot_changed(out, last, snapshot_outputs(runner));
 }
 
 /// Print one snapshot at once, then poll Niri every interval and print

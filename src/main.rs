@@ -6,6 +6,7 @@
 mod backend;
 mod cli;
 mod detect;
+mod hyprland;
 mod model;
 mod niri;
 mod umbriel;
@@ -104,6 +105,30 @@ fn cmd_niri(runner: &RealRunner, handle: &mut dyn std::io::Write, command: Comma
     }
 }
 
+fn cmd_hyprland(runner: &RealRunner, handle: &mut dyn std::io::Write, command: Command) -> i32 {
+    match command {
+        Command::Workspaces => hyprland::workspaces(runner, handle),
+        Command::Outputs => hyprland::outputs(runner, handle),
+        Command::FocusedWindow => hyprland::focused_window(runner, handle),
+        Command::WorkspaceSwitch { index, output } => {
+            hyprland::workspace_switch(runner, handle, &index.to_string(), &output)
+        }
+        Command::SessionQuit => hyprland::session_quit(runner, handle),
+        Command::OutputPosition { triples } => hyprland::output_position(runner, handle, &triples),
+        Command::CornerRadius { value } => {
+            hyprland::corner_radius(runner, handle, &value.to_string())
+        }
+        Command::BlurEnabled { value } => {
+            hyprland::blur_enabled(runner, handle, if value { "true" } else { "false" })
+        }
+        Command::Subscribe { topic } => hyprland::subscribe(runner, handle, topic),
+        Command::Windows | Command::ScratchpadToggle { .. } | Command::WindowFocus { .. } => {
+            unsupported_on(Backend::Hyprland)
+        }
+        Command::Detect | Command::Capabilities => EXIT_USAGE,
+    }
+}
+
 fn cmd_compositor(command: Command) -> i32 {
     let backend = match detect() {
         Err(DetectError::InvalidOverride(value)) => {
@@ -122,7 +147,7 @@ fn cmd_compositor(command: Command) -> i32 {
     match backend {
         Backend::Umbriel => cmd_umbriel(&runner, &mut handle, command),
         Backend::Niri => cmd_niri(&runner, &mut handle, command),
-        Backend::Hyprland => unsupported_on(backend),
+        Backend::Hyprland => cmd_hyprland(&runner, &mut handle, command),
         Backend::Unknown => EXIT_UNREACHABLE,
     }
 }

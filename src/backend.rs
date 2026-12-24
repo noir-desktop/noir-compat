@@ -4,6 +4,7 @@
 //! can replay fixtures without a compositor. Exit codes are stable:
 //! `0` ok, `2` usage, `3` unsupported, `4` compositor unreachable.
 
+use std::io::Write;
 use std::time::Duration;
 
 pub const EXIT_OK: i32 = 0;
@@ -172,6 +173,25 @@ pub struct Capabilities {
     pub scratchpads: bool,
 }
 
+/// Write `snapshot` when it differs from `last`, then update `last`.
+/// `None` snapshots never print. Returns true when a line was written.
+/// Every adapter shares this loop so subscribers never print two equal
+/// snapshots in a row.
+pub fn emit_snapshot_changed(
+    out: &mut dyn Write,
+    last: &mut Option<String>,
+    snapshot: Option<String>,
+) -> bool {
+    match snapshot {
+        Some(text) if last.as_ref() != Some(&text) => {
+            let _ = writeln!(out, "{text}");
+            *last = Some(text);
+            true
+        }
+        _ => false,
+    }
+}
+
 pub fn capabilities_for(backend: Backend) -> Capabilities {
     match backend {
         Backend::Umbriel => Capabilities {
@@ -218,5 +238,33 @@ pub fn capabilities_for(backend: Backend) -> Capabilities {
             shortcuts_inhibit: false,
             scratchpads: false,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn emit_snapshot_changed_prints_first_and_dedups() {
+        let mut out = Vec::new();
+        let mut last = None;
+        assert!(emit_snapshot_changed(
+            &mut out,
+            &mut last,
+            Some("a".to_string())
+        ));
+        assert!(!emit_snapshot_changed(
+            &mut out,
+            &mut last,
+            Some("a".to_string())
+        ));
+        assert!(!emit_snapshot_changed(&mut out, &mut last, None));
+        assert!(emit_snapshot_changed(
+            &mut out,
+            &mut last,
+            Some("b".to_string())
+        ));
+        assert_eq!(String::from_utf8(out).unwrap(), "a\nb\n");
     }
 }
