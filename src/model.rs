@@ -207,6 +207,21 @@ fn id_field(item: &serde_json::Value) -> Option<String> {
     }
 }
 
+/// Tag one pushed snapshot line with the topic the shell routes by and the
+/// event name its parsers match. Umbriel prints bare `{"data":[...]}` lines
+/// while Niri and Hyprland snapshots already carry `event`, so the daemon
+/// tags every stored line and keeps `data` untouched. Returns `None` when
+/// the line holds no data array.
+pub fn tag_snapshot(line: &str, topic: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+    let data = value.get("data")?.as_array()?.clone();
+    let mut snapshot = serde_json::Map::new();
+    snapshot.insert("topic".to_string(), serde_json::Value::from(topic));
+    snapshot.insert("event".to_string(), serde_json::Value::from(topic));
+    snapshot.insert("data".to_string(), serde_json::Value::Array(data));
+    Some(serde_json::Value::Object(snapshot).to_string())
+}
+
 /// Normalize one `umbriel subscribe windows` line into
 /// `{"event":"windows","data":[...]}`. The id is stringified, items without
 /// one are skipped, other missing fields fall back to empty or false, and
@@ -261,6 +276,27 @@ pub fn encode_focused_window(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_tags_bare_umbriel_lines_with_topic_and_event() {
+        let line = tag_snapshot(r#"{"data":[{"id":"ws-1","index":1}]}"#, "workspaces")
+            .expect("bare data line tags");
+        let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(value["topic"], "workspaces");
+        assert_eq!(value["event"], "workspaces");
+        assert_eq!(value["data"][0]["id"], "ws-1");
+    }
+
+    #[test]
+    fn model_tagging_keeps_event_snapshots_and_rejects_garbage() {
+        let line =
+            tag_snapshot(r#"{"event":"outputs","data":[]}"#, "outputs").expect("event line tags");
+        let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(value["topic"], "outputs");
+        assert_eq!(value["event"], "outputs");
+        assert!(tag_snapshot(r#"{"event":"workspaces"}"#, "workspaces").is_none());
+        assert!(tag_snapshot("not json", "workspaces").is_none());
+    }
 
     #[test]
     fn model_accepts_connector_names() {

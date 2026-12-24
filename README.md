@@ -20,14 +20,25 @@ calls a compositor CLI directly and the shell runs on all three.
 Exit codes are stable: `0` ok, `2` usage, `3` unsupported, `4` compositor
 unreachable. On backend `unknown`, every compositor command exits 4.
 
+## Daemon
+
+`noir-compat serve` owns one Unix socket at
+`$XDG_RUNTIME_DIR/noir-compat/noir-compat.sock` and answers the shell's
+`hello` / `sub` / `req` protocol: pushed `workspaces` and `outputs`
+snapshots plus one request per command above. A second `serve` on the
+same socket exits; the daemon stops after 60 idle seconds and the shell
+restarts it on demand. Requests the compositor cannot answer fail with
+`E_USAGE`, `E_UNSUPPORTED` or `E_UNREACHABLE` instead of hanging.
+
 ## Notes
 
-- The CLI only runs compositor commands and, from a later task, listens on
-  one local Unix socket. It sends nothing over the network.
+- The CLI only runs compositor commands and listens on one local Unix
+  socket. It sends nothing over the network.
 - Install: build with `cargo build --release` and put `noir-compat` on `PATH`.
 - `workspaces`, `outputs` and `subscribe workspaces|outputs` relay the
   compositor snapshots; `focused-window` prints the normalized object;
   `workspace-switch`, `session-quit`, `output-position`, `corner-radius`
-  and `blur-enabled` run the matching compositor commands.
-- A local daemon (`noir-compat serve`) and the keybind and window commands
-  arrive in later tasks of the compat plan.
+  and `blur-enabled` run the matching compositor commands; `windows`,
+  `scratchpad-toggle` and `window-focus` cover the window list;
+  `keybinds` manages the generated keybind file and `shortcuts-inhibit-toggle`
+  flips shortcut inhibition.

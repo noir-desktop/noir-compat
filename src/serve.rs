@@ -31,7 +31,10 @@ const OUTPUT_POLL: Duration = Duration::from_secs(2);
 const STREAM_RETRY: Duration = Duration::from_secs(5);
 
 /// The newest snapshot per topic. Watchers overwrite both fields, so a
-/// slow client always reads the latest value and never a backlog.
+/// slow client always reads the latest value and never a backlog. Every
+/// stored line is tagged with its topic and event names, which is what the
+/// shell routes and parses by; lines without a data array keep the previous
+/// snapshot instead of pushing garbage.
 #[derive(Debug, Default)]
 struct Latest {
     workspaces: Option<String>,
@@ -42,11 +45,15 @@ fn store(latest: &Mutex<Latest>, workspaces: Option<String>, outputs: Option<Str
     let Ok(mut guard) = latest.lock() else {
         return;
     };
-    if workspaces.is_some() {
-        guard.workspaces = workspaces;
+    if let Some(line) = workspaces {
+        if let Some(tagged) = crate::model::tag_snapshot(&line, "workspaces") {
+            guard.workspaces = Some(tagged);
+        }
     }
-    if outputs.is_some() {
-        guard.outputs = outputs;
+    if let Some(line) = outputs {
+        if let Some(tagged) = crate::model::tag_snapshot(&line, "outputs") {
+            guard.outputs = Some(tagged);
+        }
     }
 }
 
