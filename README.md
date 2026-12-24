@@ -35,6 +35,12 @@ restarts it on demand. Requests the compositor cannot answer fail with
 
 - The CLI only runs compositor commands and listens on one local Unix
   socket. It sends nothing over the network.
+- Hyprland 0.55 and later read a Lua config and take Lua dispatchers in
+  `hyprctl dispatch`. The adapter detects that with `hyprctl eval` and uses
+  the Lua forms, and keeps the legacy `dispatch` and `keyword` forms for
+  older builds. The generated keybind file is `noir-shell-keybinds.lua`
+  (loaded with `require`) when `~/.config/hypr/hyprland.lua` exists, and
+  `noir-shell-keybinds.conf` otherwise.
 - Install: build with `cargo build --release` and put `noir-compat` on `PATH`.
 - `workspaces`, `outputs`, `windows` and `subscribe workspaces|outputs|windows`
   relay the compositor snapshots; `focused-window` prints the normalized object;

@@ -33,6 +33,40 @@ fn succeeded(runner: &dyn Runner, prog: &str, args: &[&str]) -> i32 {
     }
 }
 
+/// Hyprland 0.55 and later read a Lua config, and `hyprctl dispatch` then
+/// takes a Lua dispatcher instead of the legacy `name arg` form. `eval`
+/// exists only on those builds, so one `eval` that answers `ok` tells the
+/// two apart.
+fn is_lua_config(runner: &dyn Runner) -> bool {
+    matches!(
+        runner.output("hyprctl", &["eval", "return 1"], QUERY_TIMEOUT),
+        Some(result) if result.code == 0 && result.stdout.trim() == "ok"
+    )
+}
+
+/// Run `hyprctl <verb> <code>` on a Lua build. Hyprland answers `ok`, a
+/// `warning:` line or an `error:` line with exit 0, so the answer counts.
+fn lua_command(runner: &dyn Runner, verb: &str, code: &str) -> i32 {
+    match runner.output("hyprctl", &[verb, code], QUERY_TIMEOUT) {
+        Some(result) if result.code == 0 && !result.stdout.trim_start().starts_with("error") => {
+            EXIT_OK
+        }
+        _ => failed("compositor command failed"),
+    }
+}
+
+/// One dispatch: the Lua dispatcher on a Lua build, the legacy arguments
+/// otherwise. Every value inside `lua` was validated by the caller against
+/// the output, scratchpad and window id patterns, so none holds a quote.
+fn dispatch(runner: &dyn Runner, lua_build: bool, lua: &str, legacy: &[&str]) -> i32 {
+    if lua_build {
+        return lua_command(runner, "dispatch", lua);
+    }
+    let mut args = vec!["dispatch"];
+    args.extend_from_slice(legacy);
+    succeeded(runner, "hyprctl", &args)
+}
+
 fn query(runner: &dyn Runner, args: &[&str]) -> Option<String> {
     match runner.output("hyprctl", args, QUERY_TIMEOUT) {
         Some(result) if result.code == 0 => Some(result.stdout),
@@ -417,10 +451,12 @@ pub fn scratchpad_toggle(runner: &dyn Runner, out: &mut dyn Write, name: &str) -
         eprintln!("noir-compat: invalid scratchpad name: {name}");
         return EXIT_USAGE;
     }
-    succeeded(
+    let lua_build = is_lua_config(runner);
+    dispatch(
         runner,
-        "hyprctl",
-        &["dispatch", "togglespecialworkspace", name],
+        lua_build,
+        &format!("hl.dsp.workspace.toggle_special('{name}')"),
+        &["togglespecialworkspace", name],
     )
 }
 
@@ -431,10 +467,12 @@ pub fn window_focus(runner: &dyn Runner, out: &mut dyn Write, id: &str) -> i32 {
         eprintln!("noir-compat: invalid window id: {id}");
         return EXIT_USAGE;
     }
-    succeeded(
+    let lua_build = is_lua_config(runner);
+    dispatch(
         runner,
-        "hyprctl",
-        &["dispatch", "focuswindow", &format!("address:{id}")],
+        lua_build,
+        &format!("hl.dsp.focus({{window='address:{id}'}})"),
+        &["focuswindow", &format!("address:{id}")],
     )
 }
 
@@ -515,23 +553,33 @@ pub fn workspace_switch(
         eprintln!("noir-compat: invalid output name: {output}");
         return EXIT_USAGE;
     }
-    if succeeded(runner, "hyprctl", &["dispatch", "focusmonitor", output]) != EXIT_OK {
+    let lua_build = is_lua_config(runner);
+    if dispatch(
+        runner,
+        lua_build,
+        &format!("hl.dsp.focus({{monitor='{output}'}})"),
+        &["focusmonitor", output],
+    ) != EXIT_OK
+    {
         return failed("hyprctl focusmonitor failed");
     }
-    succeeded(
+    dispatch(
         runner,
-        "hyprctl",
-        &["dispatch", "workspace", &index.to_string()],
+        lua_build,
+        &format!("hl.dsp.focus({{workspace={index}}})"),
+        &["workspace", &index.to_string()],
     )
 }
 
 /// Log out through the compositor.
 pub fn session_quit(runner: &dyn Runner, out: &mut dyn Write) -> i32 {
     let _ = out;
-    succeeded(runner, "hyprctl", &["dispatch", "exit"])
+    let lua_build = is_lua_config(runner);
+    dispatch(runner, lua_build, "hl.dsp.exit()", &["exit"])
 }
 
-/// Apply one or more `NAME X Y` triples with `hyprctl keyword monitor`,
+/// Apply one or more `NAME X Y` triples with `hyprctl keyword monitor`
+/// (a `hl.monitor` eval on Lua builds),
 /// keeping each output's current mode and scale, in order.
 pub fn output_position(
     runner: &dyn Runner,
@@ -580,14 +628,26 @@ pub fn output_position(
             .and_then(|v| v.as_f64())
             .filter(|scale| *scale > 0.0)
             .unwrap_or(1.0);
-        specs.push(format!(
-            "{name},{width}x{height}@{},{x}x{y},{}",
-            fmt_num(refresh),
-            fmt_num(scale)
+        specs.push((
+            format!(
+                "{name},{width}x{height}@{},{x}x{y},{}",
+                fmt_num(refresh),
+                fmt_num(scale)
+            ),
+            format!(
+                "hl.monitor({{output='{name}', mode='{width}x{height}@{}', position='{x}x{y}', scale={}}})",
+                fmt_num(refresh),
+                fmt_num(scale)
+            ),
         ));
     }
-    for spec in &specs {
-        let code = succeeded(runner, "hyprctl", &["keyword", "monitor", spec]);
+    let lua_build = is_lua_config(runner);
+    for (legacy, lua) in &specs {
+        let code = if lua_build {
+            lua_command(runner, "eval", lua)
+        } else {
+            succeeded(runner, "hyprctl", &["keyword", "monitor", legacy])
+        };
         if code != EXIT_OK {
             return code;
         }
@@ -992,11 +1052,16 @@ mod tests {
     #[test]
     fn hyprland_workspace_switch_focuses_monitor_then_workspace() {
         let runner = FakeRunner::new();
+        runner.push_output(0, "unknown request\n");
         let mut out = Vec::new();
         assert_eq!(workspace_switch(&runner, &mut out, "2", "DP-1"), 0);
         assert_eq!(
             runner.recorded(),
             vec![
+                (
+                    "hyprctl".to_string(),
+                    vec!["eval".to_string(), "return 1".to_string()],
+                ),
                 (
                     "hyprctl".to_string(),
                     vec![
@@ -1055,14 +1120,21 @@ mod tests {
     #[test]
     fn hyprland_session_quit_exits() {
         let runner = FakeRunner::new();
+        runner.push_output(0, "unknown request\n");
         let mut out = Vec::new();
         assert_eq!(session_quit(&runner, &mut out), 0);
         assert_eq!(
             runner.recorded(),
-            vec![(
-                "hyprctl".to_string(),
-                vec!["dispatch".to_string(), "exit".to_string()],
-            )],
+            vec![
+                (
+                    "hyprctl".to_string(),
+                    vec!["eval".to_string(), "return 1".to_string()],
+                ),
+                (
+                    "hyprctl".to_string(),
+                    vec!["dispatch".to_string(), "exit".to_string()],
+                ),
+            ],
         );
     }
 
@@ -1070,6 +1142,7 @@ mod tests {
     fn hyprland_output_position_keeps_mode_and_scale() {
         let runner = FakeRunner::new();
         runner.push_output(0, MON_FIXTURE);
+        runner.push_output(0, "unknown request\n");
         let mut out = Vec::new();
         let code = output_position(
             &runner,
@@ -1086,6 +1159,10 @@ mod tests {
                 (
                     "hyprctl".to_string(),
                     vec!["-j".to_string(), "monitors".to_string()]
+                ),
+                (
+                    "hyprctl".to_string(),
+                    vec!["eval".to_string(), "return 1".to_string()],
                 ),
                 (
                     "hyprctl".to_string(),
@@ -1238,40 +1315,54 @@ mod tests {
     #[test]
     fn hyprland_scratchpad_toggle_dispatches() {
         let runner = FakeRunner::new();
+        runner.push_output(0, "unknown request\n");
         runner.statuses.borrow_mut().push_back(Some(0));
         let mut out = Vec::new();
         assert_eq!(scratchpad_toggle(&runner, &mut out, "spotify"), 0);
         assert_eq!(
             runner.recorded(),
-            vec![(
-                "hyprctl".to_string(),
-                vec![
-                    "dispatch".to_string(),
-                    "togglespecialworkspace".to_string(),
-                    "spotify".to_string(),
-                ],
-            )],
+            vec![
+                (
+                    "hyprctl".to_string(),
+                    vec!["eval".to_string(), "return 1".to_string()],
+                ),
+                (
+                    "hyprctl".to_string(),
+                    vec![
+                        "dispatch".to_string(),
+                        "togglespecialworkspace".to_string(),
+                        "spotify".to_string(),
+                    ],
+                ),
+            ],
         );
         assert_eq!(scratchpad_toggle(&runner, &mut out, "has space"), 2);
-        assert_eq!(runner.recorded().len(), 1);
+        assert_eq!(runner.recorded().len(), 2);
     }
 
     #[test]
     fn hyprland_window_focus_dispatches_address() {
         let runner = FakeRunner::new();
+        runner.push_output(0, "unknown request\n");
         runner.statuses.borrow_mut().push_back(Some(0));
         let mut out = Vec::new();
         assert_eq!(window_focus(&runner, &mut out, "0xabc123"), 0);
         assert_eq!(
             runner.recorded(),
-            vec![(
-                "hyprctl".to_string(),
-                vec![
-                    "dispatch".to_string(),
-                    "focuswindow".to_string(),
-                    "address:0xabc123".to_string(),
-                ],
-            )],
+            vec![
+                (
+                    "hyprctl".to_string(),
+                    vec!["eval".to_string(), "return 1".to_string()],
+                ),
+                (
+                    "hyprctl".to_string(),
+                    vec![
+                        "dispatch".to_string(),
+                        "focuswindow".to_string(),
+                        "address:0xabc123".to_string(),
+                    ],
+                ),
+            ],
         );
         assert_eq!(window_focus(&runner, &mut out, "has space"), 2);
     }
@@ -1335,5 +1426,96 @@ mod tests {
         let mut out = Vec::new();
         assert_eq!(subscribe(&runner, &mut out, SubscribeTopic::Windows), 4);
         assert_eq!(String::from_utf8(out).unwrap().lines().count(), 1);
+    }
+
+    fn call(args: &[&str]) -> (String, Vec<String>) {
+        (
+            "hyprctl".to_string(),
+            args.iter().map(|item| item.to_string()).collect(),
+        )
+    }
+
+    #[test]
+    fn hyprland_lua_workspace_switch_uses_lua_dispatchers() {
+        let runner = FakeRunner::new();
+        runner.push_output(0, "ok\n");
+        runner.push_output(0, "ok\n");
+        runner.push_output(0, "ok\n");
+        let mut out = Vec::new();
+        assert_eq!(workspace_switch(&runner, &mut out, "2", "DP-1"), 0);
+        assert_eq!(
+            runner.recorded(),
+            vec![
+                call(&["eval", "return 1"]),
+                call(&["dispatch", "hl.dsp.focus({monitor='DP-1'})"]),
+                call(&["dispatch", "hl.dsp.focus({workspace=2})"]),
+            ],
+        );
+    }
+
+    #[test]
+    fn hyprland_lua_scratchpad_window_and_quit_dispatch() {
+        let runner = FakeRunner::new();
+        for _ in 0..6 {
+            runner.push_output(0, "ok\n");
+        }
+        let mut out = Vec::new();
+        assert_eq!(scratchpad_toggle(&runner, &mut out, "spotify"), 0);
+        assert_eq!(window_focus(&runner, &mut out, "0xabc123"), 0);
+        assert_eq!(session_quit(&runner, &mut out), 0);
+        assert_eq!(
+            runner.recorded(),
+            vec![
+                call(&["eval", "return 1"]),
+                call(&["dispatch", "hl.dsp.workspace.toggle_special('spotify')"]),
+                call(&["eval", "return 1"]),
+                call(&["dispatch", "hl.dsp.focus({window='address:0xabc123'})"]),
+                call(&["eval", "return 1"]),
+                call(&["dispatch", "hl.dsp.exit()"]),
+            ],
+        );
+    }
+
+    #[test]
+    fn hyprland_lua_dispatch_error_is_unreachable() {
+        let runner = FakeRunner::new();
+        runner.push_output(0, "ok\n");
+        runner.push_output(0, "error: 3 [string \"x\"]:1: boom\n");
+        let mut out = Vec::new();
+        assert_eq!(session_quit(&runner, &mut out), 4);
+    }
+
+    #[test]
+    fn hyprland_lua_output_position_evals_a_monitor_rule() {
+        let runner = FakeRunner::new();
+        runner.push_output(0, MON_FIXTURE);
+        runner.push_output(0, "ok\n");
+        runner.push_output(0, "ok\n");
+        runner.push_output(0, "ok\n");
+        let mut out = Vec::new();
+        let code = output_position(
+            &runner,
+            &mut out,
+            &[
+                ("DP-1".to_string(), 0, 0),
+                ("HDMI-A-1".to_string(), 1920, 0),
+            ],
+        );
+        assert_eq!(code, 0);
+        assert_eq!(
+            runner.recorded(),
+            vec![
+                call(&["-j", "monitors"]),
+                call(&["eval", "return 1"]),
+                call(&[
+                    "eval",
+                    "hl.monitor({output='DP-1', mode='1920x1080@60', position='0x0', scale=1})",
+                ]),
+                call(&[
+                    "eval",
+                    "hl.monitor({output='HDMI-A-1', mode='1920x1080@60', position='1920x0', scale=2})",
+                ]),
+            ],
+        );
     }
 }
