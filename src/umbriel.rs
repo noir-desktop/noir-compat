@@ -28,25 +28,34 @@ fn succeeded(runner: &dyn Runner, prog: &str, args: &[&str]) -> i32 {
     }
 }
 
+/// Take one `umbriel subscribe <topic>` first line, or `None` when the
+/// stream gives no snapshot. Shared by the CLI and the daemon.
+pub fn snapshot_runner(runner: &dyn Runner, args: &[&str]) -> Option<String> {
+    match runner.first_line("umbriel", args, FIRST_LINE_TIMEOUT) {
+        Some(line) if !line.trim().is_empty() => Some(line.trim_end().to_string()),
+        _ => None,
+    }
+}
+
 /// Print the first `umbriel subscribe workspaces` line verbatim.
 pub fn workspaces(runner: &dyn Runner, out: &mut dyn Write) -> i32 {
-    match runner.first_line("umbriel", &["subscribe", "workspaces"], FIRST_LINE_TIMEOUT) {
-        Some(line) if !line.trim().is_empty() => {
-            let _ = writeln!(out, "{}", line.trim_end());
+    match snapshot_runner(runner, &["subscribe", "workspaces"]) {
+        Some(line) => {
+            let _ = writeln!(out, "{line}");
             EXIT_OK
         }
-        _ => failed("umbriel subscribe workspaces gave no snapshot"),
+        None => failed("umbriel subscribe workspaces gave no snapshot"),
     }
 }
 
 /// Print the first `umbriel subscribe outputs` line verbatim.
 pub fn outputs(runner: &dyn Runner, out: &mut dyn Write) -> i32 {
-    match runner.first_line("umbriel", &["subscribe", "outputs"], FIRST_LINE_TIMEOUT) {
-        Some(line) if !line.trim().is_empty() => {
-            let _ = writeln!(out, "{}", line.trim_end());
+    match snapshot_runner(runner, &["subscribe", "outputs"]) {
+        Some(line) => {
+            let _ = writeln!(out, "{line}");
             EXIT_OK
         }
-        _ => failed("umbriel subscribe outputs gave no snapshot"),
+        None => failed("umbriel subscribe outputs gave no snapshot"),
     }
 }
 

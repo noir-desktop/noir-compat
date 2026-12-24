@@ -3,17 +3,12 @@
 //! Subcommands print to stdout and use stable exit codes: `0` ok,
 //! `2` usage, `3` unsupported, `4` compositor unreachable.
 
-mod backend;
-mod cli;
-mod detect;
-mod hyprland;
-mod model;
-mod niri;
-mod umbriel;
-
-use backend::{Backend, RealRunner, EXIT_OK, EXIT_UNREACHABLE, EXIT_UNSUPPORTED, EXIT_USAGE};
 use cli::Command;
 use detect::{detect, DetectError};
+use noir_compat::backend::{
+    self, Backend, RealRunner, EXIT_OK, EXIT_UNREACHABLE, EXIT_UNSUPPORTED, EXIT_USAGE,
+};
+use noir_compat::{cli, detect, hyprland, niri, serve, umbriel};
 
 fn cmd_detect() -> i32 {
     match detect() {
@@ -79,7 +74,7 @@ fn cmd_umbriel(runner: &RealRunner, handle: &mut dyn std::io::Write, command: Co
         Command::Windows => umbriel::windows(runner, handle),
         Command::ScratchpadToggle { name } => umbriel::scratchpad_toggle(runner, handle, &name),
         Command::WindowFocus { id } => umbriel::window_focus(runner, handle, &id),
-        Command::Detect | Command::Capabilities => EXIT_USAGE,
+        Command::Serve | Command::Detect | Command::Capabilities => EXIT_USAGE,
     }
 }
 
@@ -101,7 +96,7 @@ fn cmd_niri(runner: &RealRunner, handle: &mut dyn std::io::Write, command: Comma
         Command::Windows | Command::ScratchpadToggle { .. } | Command::WindowFocus { .. } => {
             unsupported_on(Backend::Niri)
         }
-        Command::Detect | Command::Capabilities => EXIT_USAGE,
+        Command::Serve | Command::Detect | Command::Capabilities => EXIT_USAGE,
     }
 }
 
@@ -125,7 +120,7 @@ fn cmd_hyprland(runner: &RealRunner, handle: &mut dyn std::io::Write, command: C
         Command::Windows | Command::ScratchpadToggle { .. } | Command::WindowFocus { .. } => {
             unsupported_on(Backend::Hyprland)
         }
-        Command::Detect | Command::Capabilities => EXIT_USAGE,
+        Command::Serve | Command::Detect | Command::Capabilities => EXIT_USAGE,
     }
 }
 
@@ -159,7 +154,7 @@ fn main() {
         Err(message) => {
             eprintln!("{message}");
             eprintln!(
-                "usage: noir-compat <detect|capabilities|workspaces|outputs|focused-window|workspace-switch|session-quit|output-position|corner-radius|blur-enabled|windows|scratchpad-toggle|window-focus|subscribe> [args]"
+                "usage: noir-compat <detect|capabilities|serve|workspaces|outputs|focused-window|workspace-switch|session-quit|output-position|corner-radius|blur-enabled|windows|scratchpad-toggle|window-focus|subscribe> [args]"
             );
             std::process::exit(EXIT_USAGE);
         }
@@ -167,6 +162,7 @@ fn main() {
     let code = match command {
         Command::Detect => cmd_detect(),
         Command::Capabilities => cmd_capabilities(),
+        Command::Serve => serve::serve(),
         rest => cmd_compositor(rest),
     };
     std::process::exit(code);

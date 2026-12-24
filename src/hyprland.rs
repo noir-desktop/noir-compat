@@ -113,6 +113,15 @@ fn logical_size(monitor: &serde_json::Value) -> (i64, i64) {
 pub fn normalize_workspaces(workspaces_json: &str, monitors_json: &str) -> Option<String> {
     let workspaces: Vec<serde_json::Value> = serde_json::from_str(workspaces_json.trim()).ok()?;
     let monitors: Vec<serde_json::Value> = serde_json::from_str(monitors_json.trim()).ok()?;
+    let focused_workspace = monitors.iter().find_map(|monitor| {
+        if !bool_field(monitor, "focused") {
+            return None;
+        }
+        monitor
+            .get("activeWorkspace")
+            .and_then(|active| active.get("id"))
+            .and_then(|id| id.as_i64())
+    });
     let mut data = Vec::new();
     for workspace in &workspaces {
         let Some(id) = int_field(workspace, "id") else {
@@ -138,6 +147,10 @@ pub fn normalize_workspaces(workspaces_json: &str, monitors_json: &str) -> Optio
         });
         let mut entry = serde_json::Map::new();
         entry.insert("id".to_string(), serde_json::Value::from(id.to_string()));
+        entry.insert(
+            "focused".to_string(),
+            serde_json::Value::from(focused_workspace == Some(id)),
+        );
         entry.insert("index".to_string(), serde_json::Value::from(id));
         entry.insert("name".to_string(), serde_json::Value::from(name.clone()));
         entry.insert(
@@ -508,13 +521,13 @@ pub fn event_requests_snapshot(line: &str) -> bool {
 }
 
 /// Relay one socket2 stream: after each relevant event take a snapshot
-/// and print it when it changed. Split from [`subscribe_workspaces`] so
-/// tests replay fixture lines without a socket.
+/// and hand it to `sink`, which prints or stores only changed lines.
+/// Split from [`subscribe_workspaces`] so tests and the daemon replay
+/// fixture lines without a socket.
 pub fn relay_event_lines(
     reader: impl BufRead,
     runner: &dyn Runner,
-    out: &mut dyn Write,
-    last: &mut Option<String>,
+    sink: &mut dyn FnMut(Option<String>),
 ) {
     for line in reader.lines() {
         let Ok(text) = line else {
@@ -523,7 +536,7 @@ pub fn relay_event_lines(
         if !event_requests_snapshot(&text) {
             continue;
         }
-        emit_snapshot_changed(out, last, snapshot_workspaces(runner));
+        sink(snapshot_workspaces(runner));
     }
 }
 
@@ -544,7 +557,9 @@ pub fn subscribe_workspaces(runner: &dyn Runner, out: &mut dyn Write) -> i32 {
         Ok(stream) => stream,
         Err(_) => return failed("hyprland event socket not found"),
     };
-    relay_event_lines(std::io::BufReader::new(stream), runner, out, &mut last);
+    relay_event_lines(std::io::BufReader::new(stream), runner, &mut |snapshot| {
+        emit_snapshot_changed(out, &mut last, snapshot);
+    });
     failed("hyprland event stream ended")
 }
 
@@ -684,6 +699,7 @@ mod tests {
         assert_eq!(data[0]["named"], false);
         assert_eq!(data[0]["output"], "DP-1");
         assert_eq!(data[0]["active"], true);
+        assert_eq!(data[0]["focused"], true);
         assert_eq!(data[0]["urgent"], false);
         assert_eq!(data[0]["occupied"], true);
         assert_eq!(data[0]["window_count"], 2);
@@ -691,6 +707,7 @@ mod tests {
         assert_eq!(data[1]["name"], "web");
         assert_eq!(data[1]["named"], true);
         assert_eq!(data[1]["active"], false);
+        assert_eq!(data[1]["focused"], false);
         assert_eq!(data[1]["occupied"], false);
         assert_eq!(data[1]["window_count"], 0);
     }
@@ -964,14 +981,16 @@ mod tests {
         ] {
             runner.push_output(0, snapshot);
         }
-        let mut out = Vec::new();
+        let mut printed: Vec<u8> = Vec::new();
         let mut last = None;
-        emit_snapshot_changed(out.by_ref(), &mut last, snapshot_workspaces(&runner));
+        emit_snapshot_changed(&mut printed, &mut last, snapshot_workspaces(&runner));
         let reader = std::io::Cursor::new(
             "workspace>>1\nnot an event line\nfocusedmon>>DP-1,0\nworkspace>>1\n",
         );
-        relay_event_lines(reader, &runner, out.by_ref(), &mut last);
-        let text = String::from_utf8(out).unwrap();
+        relay_event_lines(reader, &runner, &mut |snapshot| {
+            emit_snapshot_changed(&mut printed, &mut last, snapshot);
+        });
+        let text = String::from_utf8(printed).unwrap();
         assert_eq!(text.lines().count(), 2);
     }
 

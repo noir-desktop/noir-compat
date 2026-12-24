@@ -10,6 +10,7 @@ use crate::model;
 pub enum Command {
     Detect,
     Capabilities,
+    Serve,
     Workspaces,
     Outputs,
     FocusedWindow,
@@ -52,6 +53,7 @@ pub fn parse(argv: &[String]) -> Result<Command, String> {
     match *name {
         "detect" if rest.is_empty() => Ok(Command::Detect),
         "capabilities" if rest.is_empty() => Ok(Command::Capabilities),
+        "serve" if rest.is_empty() => Ok(Command::Serve),
         "workspaces" if rest.is_empty() => Ok(Command::Workspaces),
         "outputs" if rest.is_empty() => Ok(Command::Outputs),
         "focused-window" if rest.is_empty() => Ok(Command::FocusedWindow),
@@ -69,7 +71,7 @@ pub fn parse(argv: &[String]) -> Result<Command, String> {
 }
 
 fn usage() -> String {
-    "usage: noir-compat <detect|capabilities|workspaces|outputs|focused-window|workspace-switch|session-quit|output-position|corner-radius|blur-enabled|windows|scratchpad-toggle|window-focus|subscribe> [args]".to_string()
+    "usage: noir-compat <detect|capabilities|serve|workspaces|outputs|focused-window|workspace-switch|session-quit|output-position|corner-radius|blur-enabled|windows|scratchpad-toggle|window-focus|subscribe> [args]".to_string()
 }
 
 fn parse_switch(rest: &[&str]) -> Result<Command, String> {
@@ -190,6 +192,7 @@ mod tests {
 
     #[test]
     fn cli_parses_bare_subcommands() {
+        assert_eq!(parse(&argv(&["noir-compat", "serve"])), Ok(Command::Serve));
         assert_eq!(
             parse(&argv(&["noir-compat", "detect"])),
             Ok(Command::Detect)

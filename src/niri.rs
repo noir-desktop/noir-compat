@@ -104,6 +104,10 @@ pub fn normalize_workspaces(workspaces_json: &str, windows_json: &str) -> Option
         }
         let mut entry = serde_json::Map::new();
         entry.insert("id".to_string(), serde_json::Value::from(id_text(&id)));
+        entry.insert(
+            "focused".to_string(),
+            serde_json::Value::from(bool_field(workspace, "is_focused")),
+        );
         entry.insert("index".to_string(), serde_json::Value::from(index));
         entry.insert("name".to_string(), serde_json::Value::from(name));
         entry.insert("named".to_string(), serde_json::Value::from(named));
@@ -501,6 +505,19 @@ pub fn subscribe_outputs(runner: &dyn Runner, out: &mut dyn Write) -> i32 {
     subscribe_outputs_rounds(runner, out, OUTPUT_POLL_INTERVAL, None)
 }
 
+/// Relay the Niri event stream or poll outputs, per topic. The windows
+/// topic stays Umbriel-only, so Niri reports it unsupported.
+pub fn subscribe(runner: &dyn Runner, out: &mut dyn Write, topic: SubscribeTopic) -> i32 {
+    match topic {
+        SubscribeTopic::Workspaces => subscribe_workspaces(runner, out),
+        SubscribeTopic::Outputs => subscribe_outputs(runner, out),
+        SubscribeTopic::Windows => {
+            eprintln!("noir-compat: subscribe windows is not supported on niri");
+            EXIT_UNSUPPORTED
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -610,6 +627,7 @@ mod tests {
         assert_eq!(data[0]["named"], false);
         assert_eq!(data[0]["output"], "DP-1");
         assert_eq!(data[0]["active"], true);
+        assert_eq!(data[0]["focused"], true);
         assert_eq!(data[0]["urgent"], false);
         assert_eq!(data[0]["occupied"], true);
         assert_eq!(data[0]["window_count"], 2);
@@ -925,18 +943,5 @@ mod tests {
         let mut out = Vec::new();
         assert_eq!(subscribe(&runner, &mut out, SubscribeTopic::Windows), 3);
         assert!(out.is_empty());
-    }
-}
-
-/// Relay the Niri event stream or poll outputs, per topic. The windows
-/// topic stays Umbriel-only, so Niri reports it unsupported.
-pub fn subscribe(runner: &dyn Runner, out: &mut dyn Write, topic: SubscribeTopic) -> i32 {
-    match topic {
-        SubscribeTopic::Workspaces => subscribe_workspaces(runner, out),
-        SubscribeTopic::Outputs => subscribe_outputs(runner, out),
-        SubscribeTopic::Windows => {
-            eprintln!("noir-compat: subscribe windows is not supported on niri");
-            EXIT_UNSUPPORTED
-        }
     }
 }
