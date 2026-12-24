@@ -8,6 +8,7 @@ use std::time::Duration;
 
 pub const EXIT_OK: i32 = 0;
 pub const EXIT_USAGE: i32 = 2;
+pub const EXIT_UNSUPPORTED: i32 = 3;
 pub const EXIT_UNREACHABLE: i32 = 4;
 
 /// Which compositor answers, if any.
@@ -30,32 +31,63 @@ impl Backend {
     }
 }
 
-/// One process run with a fixed argument list, never through a shell.
-/// Returns the exit code, or `None` when the spawn, wait or limit fails.
-pub trait Runner {
-    fn status(&self, prog: &str, args: &[&str], timeout: Duration) -> Option<i32>;
+/// The captured output of one finished child.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CmdOutput {
+    pub code: i32,
+    pub stdout: String,
 }
 
-/// The real [`Runner`]: spawns the child, polls it and kills it past the limit.
+/// One process run with a fixed argument list, never through a shell.
+///
+/// Every method waits at most `timeout`, kills the child past it and
+/// returns `None` when the spawn, wait or limit fails.
+pub trait Runner {
+    /// Run to exit, return the exit code only.
+    fn status(&self, prog: &str, args: &[&str], timeout: Duration) -> Option<i32>;
+    /// Run to exit, return the exit code with the captured stdout.
+    fn output(&self, prog: &str, args: &[&str], timeout: Duration) -> Option<CmdOutput>;
+    /// Return the first stdout line, then stop the child.
+    fn first_line(&self, prog: &str, args: &[&str], timeout: Duration) -> Option<String>;
+    /// Call `emit` with every stdout line until the stream ends, then
+    /// return the exit code.
+    fn stream(&self, prog: &str, args: &[&str], emit: &mut dyn FnMut(&str)) -> Option<i32>;
+}
+
+/// The real [`Runner`]: fixed argv, piped stdio, polled waits.
 pub struct RealRunner;
+
+impl RealRunner {
+    fn spawn(
+        prog: &str,
+        args: &[&str],
+        stdout: std::process::Stdio,
+    ) -> Option<std::process::Child> {
+        std::process::Command::new(prog)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(stdout)
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .ok()
+    }
+
+    fn reap(mut child: std::process::Child) {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
 
 impl Runner for RealRunner {
     fn status(&self, prog: &str, args: &[&str], timeout: Duration) -> Option<i32> {
-        let mut child = std::process::Command::new(prog)
-            .args(args)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .ok()?;
+        let mut child = Self::spawn(prog, args, std::process::Stdio::null())?;
         let start = std::time::Instant::now();
         loop {
             match child.try_wait() {
                 Ok(Some(status)) => return status.code(),
                 Ok(None) => {
                     if start.elapsed() >= timeout {
-                        let _ = child.kill();
-                        let _ = child.wait();
+                        Self::reap(child);
                         return None;
                     }
                     std::thread::sleep(Duration::from_millis(10));
@@ -63,6 +95,61 @@ impl Runner for RealRunner {
                 Err(_) => return None,
             }
         }
+    }
+
+    fn output(&self, prog: &str, args: &[&str], timeout: Duration) -> Option<CmdOutput> {
+        let mut child = Self::spawn(prog, args, std::process::Stdio::piped())?;
+        let start = std::time::Instant::now();
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    let mut text = String::new();
+                    if let Some(handle) = child.stdout.take() {
+                        use std::io::Read;
+                        let mut reader = std::io::BufReader::new(handle);
+                        let _ = reader.read_to_string(&mut text);
+                    }
+                    return status.code().map(|code| CmdOutput { code, stdout: text });
+                }
+                Ok(None) => {
+                    if start.elapsed() >= timeout {
+                        Self::reap(child);
+                        return None;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => return None,
+            }
+        }
+    }
+
+    fn first_line(&self, prog: &str, args: &[&str], timeout: Duration) -> Option<String> {
+        let mut child = Self::spawn(prog, args, std::process::Stdio::piped())?;
+        let handle = child.stdout.take()?;
+        let (send, recv) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            let mut reader = std::io::BufReader::new(handle);
+            let mut line = String::new();
+            let done = reader.read_line(&mut line).is_ok();
+            let _ = send.send(done.then_some(line));
+        });
+        let line = recv.recv_timeout(timeout).ok().flatten();
+        Self::reap(child);
+        line
+    }
+
+    fn stream(&self, prog: &str, args: &[&str], emit: &mut dyn FnMut(&str)) -> Option<i32> {
+        use std::io::BufRead;
+        let mut child = Self::spawn(prog, args, std::process::Stdio::piped())?;
+        let handle = child.stdout.take()?;
+        for line in std::io::BufReader::new(handle).lines() {
+            match line {
+                Ok(text) => emit(&text),
+                Err(_) => break,
+            }
+        }
+        child.wait().ok()?.code()
     }
 }
 

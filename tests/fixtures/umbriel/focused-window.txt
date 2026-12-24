@@ -1,0 +1,1 @@
+*win-1	Example Window	[tile 800x600+10+20]

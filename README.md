@@ -25,5 +25,9 @@ unreachable. On backend `unknown`, every compositor command exits 4.
 - The CLI only runs compositor commands and, from a later task, listens on
   one local Unix socket. It sends nothing over the network.
 - Install: build with `cargo build --release` and put `noir-compat` on `PATH`.
-- A local daemon (`noir-compat serve`) and the workspace, output, focus,
-  keybind and window commands arrive in later tasks of the compat plan.
+- `workspaces`, `outputs` and `subscribe workspaces|outputs` relay the
+  compositor snapshots; `focused-window` prints the normalized object;
+  `workspace-switch`, `session-quit`, `output-position`, `corner-radius`
+  and `blur-enabled` run the matching compositor commands.
+- A local daemon (`noir-compat serve`) and the keybind and window commands
+  arrive in later tasks of the compat plan.

@@ -4,20 +4,16 @@
 //! `2` usage, `3` unsupported, `4` compositor unreachable.
 
 mod backend;
+mod cli;
 mod detect;
+mod model;
+mod umbriel;
 
-use backend::{capabilities_for, EXIT_OK, EXIT_UNREACHABLE, EXIT_USAGE};
+use backend::{Backend, RealRunner, EXIT_OK, EXIT_UNREACHABLE, EXIT_UNSUPPORTED, EXIT_USAGE};
+use cli::Command;
 use detect::{detect, DetectError};
 
-fn usage() -> i32 {
-    eprintln!("usage: noir-compat <detect|capabilities>");
-    EXIT_USAGE
-}
-
-fn cmd_detect(extra: Option<String>) -> i32 {
-    if extra.is_some() {
-        return usage();
-    }
+fn cmd_detect() -> i32 {
     match detect() {
         Err(DetectError::InvalidOverride(value)) => {
             eprintln!("noir-compat: unknown compositor in NOIR_COMPOSITOR: {value}");
@@ -25,7 +21,7 @@ fn cmd_detect(extra: Option<String>) -> i32 {
         }
         Ok(backend) => {
             println!("{}", backend.name());
-            if backend == backend::Backend::Unknown {
+            if backend == Backend::Unknown {
                 EXIT_UNREACHABLE
             } else {
                 EXIT_OK
@@ -34,16 +30,13 @@ fn cmd_detect(extra: Option<String>) -> i32 {
     }
 }
 
-fn cmd_capabilities(extra: Option<String>) -> i32 {
-    if extra.is_some() {
-        return usage();
-    }
+fn cmd_capabilities() -> i32 {
     match detect() {
         Err(DetectError::InvalidOverride(value)) => {
             eprintln!("noir-compat: unknown compositor in NOIR_COMPOSITOR: {value}");
             EXIT_USAGE
         }
-        Ok(backend) => match serde_json::to_string(&capabilities_for(backend)) {
+        Ok(backend) => match serde_json::to_string(&backend::capabilities_for(backend)) {
             Ok(line) => {
                 println!("{line}");
                 EXIT_OK
@@ -56,12 +49,66 @@ fn cmd_capabilities(extra: Option<String>) -> i32 {
     }
 }
 
+fn cmd_compositor(command: Command) -> i32 {
+    let backend = match detect() {
+        Err(DetectError::InvalidOverride(value)) => {
+            eprintln!("noir-compat: unknown compositor in NOIR_COMPOSITOR: {value}");
+            return EXIT_USAGE;
+        }
+        Ok(backend) => backend,
+    };
+    if backend == Backend::Unknown {
+        eprintln!("noir-compat: no compositor found");
+        return EXIT_UNREACHABLE;
+    }
+    if backend != Backend::Umbriel {
+        eprintln!(
+            "noir-compat: this command is not supported on {}",
+            backend.name()
+        );
+        return EXIT_UNSUPPORTED;
+    }
+    let runner = RealRunner;
+    let stdout = std::io::stdout();
+    let mut handle = stdout.lock();
+    match command {
+        Command::Workspaces => umbriel::workspaces(&runner, &mut handle),
+        Command::Outputs => umbriel::outputs(&runner, &mut handle),
+        Command::FocusedWindow => umbriel::focused_window(&runner, &mut handle),
+        Command::WorkspaceSwitch { index, output } => {
+            umbriel::workspace_switch(&runner, &mut handle, &index.to_string(), &output)
+        }
+        Command::SessionQuit => umbriel::session_quit(&runner, &mut handle),
+        Command::OutputPosition { triples } => {
+            umbriel::output_position(&runner, &mut handle, &triples)
+        }
+        Command::CornerRadius { value } => {
+            umbriel::corner_radius(&runner, &mut handle, &value.to_string())
+        }
+        Command::BlurEnabled { value } => {
+            umbriel::blur_enabled(&runner, &mut handle, if value { "true" } else { "false" })
+        }
+        Command::Subscribe { topic } => umbriel::subscribe(&runner, &mut handle, topic),
+        Command::Detect | Command::Capabilities => EXIT_USAGE,
+    }
+}
+
 fn main() {
-    let mut args = std::env::args().skip(1);
-    let code = match args.next().as_deref() {
-        Some("detect") => cmd_detect(args.next()),
-        Some("capabilities") => cmd_capabilities(args.next()),
-        _ => usage(),
+    let argv: Vec<String> = std::env::args().collect();
+    let command = match cli::parse(&argv) {
+        Ok(command) => command,
+        Err(message) => {
+            eprintln!("{message}");
+            eprintln!(
+                "usage: noir-compat <detect|capabilities|workspaces|outputs|focused-window|workspace-switch|session-quit|output-position|corner-radius|blur-enabled|subscribe> [args]"
+            );
+            std::process::exit(EXIT_USAGE);
+        }
+    };
+    let code = match command {
+        Command::Detect => cmd_detect(),
+        Command::Capabilities => cmd_capabilities(),
+        rest => cmd_compositor(rest),
     };
     std::process::exit(code);
 }

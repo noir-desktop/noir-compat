@@ -85,6 +85,23 @@ mod tests {
         fn status(&self, _prog: &str, _args: &[&str], _timeout: Duration) -> Option<i32> {
             self.code
         }
+
+        fn output(
+            &self,
+            _prog: &str,
+            _args: &[&str],
+            _timeout: Duration,
+        ) -> Option<crate::backend::CmdOutput> {
+            None
+        }
+
+        fn first_line(&self, _prog: &str, _args: &[&str], _timeout: Duration) -> Option<String> {
+            None
+        }
+
+        fn stream(&self, _prog: &str, _args: &[&str], _emit: &mut dyn FnMut(&str)) -> Option<i32> {
+            None
+        }
     }
 
     #[test]
