@@ -358,6 +358,39 @@ mod tests {
     }
 
     #[test]
+    fn cli_parses_keybinds_and_inhibit_commands() {
+        assert_eq!(
+            parse(&argv(&["noir-compat", "keybinds", "apply"])),
+            Ok(Command::KeybindsApply)
+        );
+        assert_eq!(
+            parse(&argv(&["noir-compat", "keybinds", "list"])),
+            Ok(Command::KeybindsList)
+        );
+        assert_eq!(
+            parse(&argv(&["noir-compat", "keybinds", "remove", "Super+Space"])),
+            Ok(Command::KeybindsRemove {
+                chord: "Super+Space".to_string(),
+            })
+        );
+        assert!(parse(&argv(&["noir-compat", "keybinds", "remove", ""])).is_err());
+        assert!(parse(&argv(&["noir-compat", "keybinds", "remove"])).is_err());
+        assert_eq!(
+            parse(&argv(&["noir-compat", "keybinds", "include-status"])),
+            Ok(Command::KeybindsIncludeStatus)
+        );
+        assert_eq!(
+            parse(&argv(&["noir-compat", "keybinds", "enable-include"])),
+            Ok(Command::KeybindsEnableInclude)
+        );
+        assert!(parse(&argv(&["noir-compat", "keybinds", "frobnicate"])).is_err());
+        assert_eq!(
+            parse(&argv(&["noir-compat", "shortcuts-inhibit-toggle"])),
+            Ok(Command::ShortcutsInhibitToggle)
+        );
+    }
+
+    #[test]
     fn cli_rejects_unknown_commands_and_extras() {
         assert!(parse(&argv(&["noir-compat"])).is_err());
         assert!(parse(&argv(&["noir-compat", "frobnicate"])).is_err());
