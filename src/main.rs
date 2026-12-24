@@ -89,6 +89,11 @@ fn cmd_compositor(command: Command) -> i32 {
             umbriel::blur_enabled(&runner, &mut handle, if value { "true" } else { "false" })
         }
         Command::Subscribe { topic } => umbriel::subscribe(&runner, &mut handle, topic),
+        Command::Windows => umbriel::windows(&runner, &mut handle),
+        Command::ScratchpadToggle { name } => {
+            umbriel::scratchpad_toggle(&runner, &mut handle, &name)
+        }
+        Command::WindowFocus { id } => umbriel::window_focus(&runner, &mut handle, &id),
         Command::Detect | Command::Capabilities => EXIT_USAGE,
     }
 }
@@ -100,7 +105,7 @@ fn main() {
         Err(message) => {
             eprintln!("{message}");
             eprintln!(
-                "usage: noir-compat <detect|capabilities|workspaces|outputs|focused-window|workspace-switch|session-quit|output-position|corner-radius|blur-enabled|subscribe> [args]"
+                "usage: noir-compat <detect|capabilities|workspaces|outputs|focused-window|workspace-switch|session-quit|output-position|corner-radius|blur-enabled|windows|scratchpad-toggle|window-focus|subscribe> [args]"
             );
             std::process::exit(EXIT_USAGE);
         }

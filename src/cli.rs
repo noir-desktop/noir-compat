@@ -18,6 +18,9 @@ pub enum Command {
     OutputPosition { triples: Vec<(String, i64, i64)> },
     CornerRadius { value: u32 },
     BlurEnabled { value: bool },
+    Windows,
+    ScratchpadToggle { name: String },
+    WindowFocus { id: String },
     Subscribe { topic: SubscribeTopic },
 }
 
@@ -26,6 +29,7 @@ pub enum Command {
 pub enum SubscribeTopic {
     Workspaces,
     Outputs,
+    Windows,
 }
 
 impl SubscribeTopic {
@@ -33,6 +37,7 @@ impl SubscribeTopic {
         match self {
             SubscribeTopic::Workspaces => "workspaces",
             SubscribeTopic::Outputs => "outputs",
+            SubscribeTopic::Windows => "windows",
         }
     }
 }
@@ -55,13 +60,16 @@ pub fn parse(argv: &[String]) -> Result<Command, String> {
         "output-position" => parse_position(rest),
         "corner-radius" => parse_radius(rest),
         "blur-enabled" => parse_blur(rest),
+        "windows" if rest.is_empty() => Ok(Command::Windows),
+        "scratchpad-toggle" => parse_scratchpad_toggle(rest),
+        "window-focus" => parse_window_focus(rest),
         "subscribe" => parse_subscribe(rest),
         _ => Err(usage()),
     }
 }
 
 fn usage() -> String {
-    "usage: noir-compat <detect|capabilities|workspaces|outputs|focused-window|workspace-switch|session-quit|output-position|corner-radius|blur-enabled|subscribe> [args]".to_string()
+    "usage: noir-compat <detect|capabilities|workspaces|outputs|focused-window|workspace-switch|session-quit|output-position|corner-radius|blur-enabled|windows|scratchpad-toggle|window-focus|subscribe> [args]".to_string()
 }
 
 fn parse_switch(rest: &[&str]) -> Result<Command, String> {
@@ -121,6 +129,28 @@ fn parse_blur(rest: &[&str]) -> Result<Command, String> {
     Err(usage())
 }
 
+fn parse_scratchpad_toggle(rest: &[&str]) -> Result<Command, String> {
+    if let [name] = rest {
+        if model::is_valid_scratchpad_name(name) {
+            return Ok(Command::ScratchpadToggle {
+                name: name.to_string(),
+            });
+        }
+        return Err(format!("noir-compat: invalid scratchpad name: {name}"));
+    }
+    Err(usage())
+}
+
+fn parse_window_focus(rest: &[&str]) -> Result<Command, String> {
+    if let [id] = rest {
+        if model::is_valid_window_id(id) {
+            return Ok(Command::WindowFocus { id: id.to_string() });
+        }
+        return Err(format!("noir-compat: invalid window id: {id}"));
+    }
+    Err(usage())
+}
+
 fn parse_subscribe(rest: &[&str]) -> Result<Command, String> {
     if let [topic] = rest {
         match *topic {
@@ -132,6 +162,11 @@ fn parse_subscribe(rest: &[&str]) -> Result<Command, String> {
             "outputs" => {
                 return Ok(Command::Subscribe {
                     topic: SubscribeTopic::Outputs,
+                });
+            }
+            "windows" => {
+                return Ok(Command::Subscribe {
+                    topic: SubscribeTopic::Windows,
                 });
             }
             _ => return Err(format!("noir-compat: invalid topic: {topic}")),
@@ -261,7 +296,37 @@ mod tests {
                 topic: SubscribeTopic::Workspaces,
             })
         );
-        assert!(parse(&argv(&["noir-compat", "subscribe", "windows"])).is_err());
+        assert_eq!(
+            parse(&argv(&["noir-compat", "subscribe", "windows"])),
+            Ok(Command::Subscribe {
+                topic: SubscribeTopic::Windows,
+            })
+        );
+        assert!(parse(&argv(&["noir-compat", "subscribe", "overview"])).is_err());
+    }
+
+    #[test]
+    fn cli_parses_windows_and_scratchpad_commands() {
+        assert_eq!(
+            parse(&argv(&["noir-compat", "windows"])),
+            Ok(Command::Windows)
+        );
+        assert_eq!(
+            parse(&argv(&["noir-compat", "scratchpad-toggle", "spotify"])),
+            Ok(Command::ScratchpadToggle {
+                name: "spotify".to_string(),
+            })
+        );
+        assert_eq!(
+            parse(&argv(&["noir-compat", "window-focus", "7e89b75f"])),
+            Ok(Command::WindowFocus {
+                id: "7e89b75f".to_string(),
+            })
+        );
+        assert!(parse(&argv(&["noir-compat", "scratchpad-toggle", "has space"])).is_err());
+        assert!(parse(&argv(&["noir-compat", "scratchpad-toggle"])).is_err());
+        assert!(parse(&argv(&["noir-compat", "window-focus", "has space"])).is_err());
+        assert!(parse(&argv(&["noir-compat", "window-focus"])).is_err());
     }
 
     #[test]

@@ -169,6 +169,7 @@ pub struct Capabilities {
     pub keybinds: bool,
     pub keybinds_list: bool,
     pub shortcuts_inhibit: bool,
+    pub scratchpads: bool,
 }
 
 pub fn capabilities_for(backend: Backend) -> Capabilities {
@@ -182,6 +183,7 @@ pub fn capabilities_for(backend: Backend) -> Capabilities {
             keybinds: true,
             keybinds_list: true,
             shortcuts_inhibit: true,
+            scratchpads: true,
         },
         Backend::Niri => Capabilities {
             compositor: "niri",
@@ -192,6 +194,7 @@ pub fn capabilities_for(backend: Backend) -> Capabilities {
             keybinds: true,
             keybinds_list: false,
             shortcuts_inhibit: false,
+            scratchpads: false,
         },
         Backend::Hyprland => Capabilities {
             compositor: "hyprland",
@@ -202,6 +205,7 @@ pub fn capabilities_for(backend: Backend) -> Capabilities {
             keybinds: true,
             keybinds_list: true,
             shortcuts_inhibit: false,
+            scratchpads: true,
         },
         Backend::Unknown => Capabilities {
             compositor: "unknown",
@@ -212,6 +216,7 @@ pub fn capabilities_for(backend: Backend) -> Capabilities {
             keybinds: false,
             keybinds_list: false,
             shortcuts_inhibit: false,
+            scratchpads: false,
         },
     }
 }

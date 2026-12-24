@@ -174,12 +174,61 @@ pub fn blur_enabled(runner: &dyn Runner, out: &mut dyn Write, value: &str) -> i3
     )
 }
 
-/// Relay every `umbriel subscribe <topic>` line until the stream ends.
+/// Print the normalized `umbriel subscribe windows` snapshot.
+pub fn windows(runner: &dyn Runner, out: &mut dyn Write) -> i32 {
+    match runner.first_line("umbriel", &["subscribe", "windows"], FIRST_LINE_TIMEOUT) {
+        Some(line) => match model::normalize_windows_snapshot(&line) {
+            Some(snapshot) => {
+                let _ = writeln!(out, "{snapshot}");
+                EXIT_OK
+            }
+            None => failed("umbriel subscribe windows gave no snapshot"),
+        },
+        None => failed("umbriel subscribe windows gave no snapshot"),
+    }
+}
+
+/// Toggle one scratchpad after validating its name.
+pub fn scratchpad_toggle(runner: &dyn Runner, out: &mut dyn Write, name: &str) -> i32 {
+    let _ = out;
+    if !model::is_valid_scratchpad_name(name) {
+        eprintln!("noir-compat: invalid scratchpad name: {name}");
+        return EXIT_USAGE;
+    }
+    succeeded(runner, "umbriel", &["msg", "scratchpad-toggle", name])
+}
+
+/// Focus one window after validating its id.
+pub fn window_focus(runner: &dyn Runner, out: &mut dyn Write, id: &str) -> i32 {
+    let _ = out;
+    if !model::is_valid_window_id(id) {
+        eprintln!("noir-compat: invalid window id: {id}");
+        return EXIT_USAGE;
+    }
+    succeeded(runner, "umbriel", &["msg", "window-focus", id])
+}
+
+/// Relay every `umbriel subscribe <topic>` line until the stream ends. The
+/// windows topic prints one normalized snapshot at once and one after each
+/// change, never two equal snapshots in a row.
 pub fn subscribe(runner: &dyn Runner, out: &mut dyn Write, topic: SubscribeTopic) -> i32 {
     let name = crate::cli::topic_name(topic);
-    runner.stream("umbriel", &["subscribe", name], &mut |line: &str| {
-        let _ = writeln!(out, "{line}");
-    });
+    if topic == SubscribeTopic::Windows {
+        let mut last: Option<String> = None;
+        runner.stream("umbriel", &["subscribe", name], &mut |line: &str| {
+            let Some(snapshot) = model::normalize_windows_snapshot(line) else {
+                return;
+            };
+            if last.as_ref() != Some(&snapshot) {
+                let _ = writeln!(out, "{snapshot}");
+                last = Some(snapshot);
+            }
+        });
+    } else {
+        runner.stream("umbriel", &["subscribe", name], &mut |line: &str| {
+            let _ = writeln!(out, "{line}");
+        });
+    }
     failed("umbriel subscribe ended")
 }
 
@@ -538,5 +587,114 @@ mod tests {
             "yes".to_string(),
         ]);
         assert!(bad_blur.is_err());
+    }
+
+    const WIN_FIXTURE: &str = include_str!("../tests/fixtures/umbriel/windows.json");
+
+    #[test]
+    fn umbriel_windows_prints_the_normalized_snapshot() {
+        let runner = FakeRunner::new();
+        runner
+            .first_lines
+            .borrow_mut()
+            .push_back(Some(WIN_FIXTURE.to_string()));
+        let mut out = Vec::new();
+        let code = windows(&runner, &mut out);
+        assert_eq!(code, 0);
+        let value: serde_json::Value = serde_json::from_slice(&out).expect("windows prints JSON");
+        assert_eq!(value["event"], "windows");
+        assert_eq!(value["data"].as_array().unwrap().len(), 3);
+        assert_eq!(value["data"][2]["id"], "42");
+    }
+
+    #[test]
+    fn umbriel_windows_without_a_snapshot_is_unreachable() {
+        let runner = FakeRunner::new();
+        let mut out = Vec::new();
+        let code = windows(&runner, &mut out);
+        assert_eq!(code, 4);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn umbriel_subscribe_windows_skips_equal_snapshots() {
+        let runner = FakeRunner::new();
+        let other = WIN_FIXTURE.replace("Example Music", "Other Music");
+        runner.streams.borrow_mut().push_back((
+            vec![
+                WIN_FIXTURE.to_string(),
+                WIN_FIXTURE.to_string(),
+                other.clone(),
+                "not json".to_string(),
+                other,
+            ],
+            Some(1),
+        ));
+        let mut out = Vec::new();
+        let code = subscribe(&runner, &mut out, SubscribeTopic::Windows);
+        assert_eq!(code, 4);
+        let text = String::from_utf8(out).unwrap();
+        assert_eq!(text.lines().count(), 2);
+        for line in text.lines() {
+            let value: serde_json::Value = serde_json::from_str(line).unwrap();
+            assert_eq!(value["event"], "windows");
+        }
+    }
+
+    #[test]
+    fn umbriel_scratchpad_toggle_calls_msg() {
+        let runner = FakeRunner::new();
+        let mut out = Vec::new();
+        let code = scratchpad_toggle(&runner, &mut out, "spotify");
+        assert_eq!(code, 0);
+        assert_eq!(
+            runner.recorded(),
+            vec![(
+                "umbriel".to_string(),
+                vec![
+                    "msg".to_string(),
+                    "scratchpad-toggle".to_string(),
+                    "spotify".to_string(),
+                ],
+            )],
+        );
+    }
+
+    #[test]
+    fn umbriel_scratchpad_toggle_rejects_bad_names() {
+        let runner = FakeRunner::new();
+        let mut out = Vec::new();
+        assert_eq!(scratchpad_toggle(&runner, &mut out, ""), 2);
+        assert_eq!(scratchpad_toggle(&runner, &mut out, "has space"), 2);
+        assert_eq!(scratchpad_toggle(&runner, &mut out, "has:colon"), 2);
+        assert!(runner.recorded().is_empty());
+    }
+
+    #[test]
+    fn umbriel_window_focus_calls_msg() {
+        let runner = FakeRunner::new();
+        let mut out = Vec::new();
+        let code = window_focus(&runner, &mut out, "7e89b75f");
+        assert_eq!(code, 0);
+        assert_eq!(
+            runner.recorded(),
+            vec![(
+                "umbriel".to_string(),
+                vec![
+                    "msg".to_string(),
+                    "window-focus".to_string(),
+                    "7e89b75f".to_string(),
+                ],
+            )],
+        );
+    }
+
+    #[test]
+    fn umbriel_window_focus_rejects_bad_ids() {
+        let runner = FakeRunner::new();
+        let mut out = Vec::new();
+        assert_eq!(window_focus(&runner, &mut out, ""), 2);
+        assert_eq!(window_focus(&runner, &mut out, "has space"), 2);
+        assert!(runner.recorded().is_empty());
     }
 }

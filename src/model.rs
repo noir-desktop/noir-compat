@@ -15,6 +15,28 @@ pub const INDEX_MIN: i64 = 1;
 /// Highest valid workspace index.
 pub const INDEX_MAX: i64 = 64;
 
+/// True for `^[A-Za-z0-9._-]{1,64}$`: the scratchpad names plugins toggle.
+pub fn is_valid_scratchpad_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'_' || byte == b'-'
+        })
+}
+
+/// True for `^[A-Za-z0-9._:-]{1,64}$`: the window ids plugins focus.
+pub fn is_valid_window_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || byte == b'.'
+                || byte == b'_'
+                || byte == b'-'
+                || byte == b':'
+        })
+}
+
 /// True for `^[A-Za-z0-9._:-]+$`: the connector names every adapter accepts.
 pub fn is_valid_output_name(name: &str) -> bool {
     !name.is_empty()
@@ -151,6 +173,70 @@ pub fn parse_focused_output(text: &str) -> String {
     String::new()
 }
 
+/// One normalized window: `{id, app_id, title, output, focused, scratchpad,
+/// visible}`. The plugin reads these six fields plus the id.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Window {
+    pub id: String,
+    pub app_id: String,
+    pub title: String,
+    pub output: String,
+    pub focused: bool,
+    pub scratchpad: String,
+    pub visible: bool,
+}
+
+fn string_field(item: &serde_json::Value, key: &str) -> String {
+    item.get(key)
+        .and_then(|value| value.as_str())
+        .unwrap_or("")
+        .to_string()
+}
+
+fn bool_field(item: &serde_json::Value, key: &str) -> bool {
+    item.get(key)
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false)
+}
+
+fn id_field(item: &serde_json::Value) -> Option<String> {
+    match item.get("id") {
+        Some(serde_json::Value::String(text)) if !text.is_empty() => Some(text.clone()),
+        Some(serde_json::Value::Number(number)) => Some(number.to_string()),
+        _ => None,
+    }
+}
+
+/// Normalize one `umbriel subscribe windows` line into
+/// `{"event":"windows","data":[...]}`. The id is stringified, items without
+/// one are skipped, other missing fields fall back to empty or false, and
+/// every compositor-specific field is dropped. Returns `None` when the line
+/// holds no window array.
+pub fn normalize_windows_snapshot(line: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+    let items = value.get("data")?.as_array()?;
+    let mut windows = Vec::new();
+    for item in items {
+        let Some(id) = id_field(item) else {
+            continue;
+        };
+        windows.push(Window {
+            id,
+            app_id: string_field(item, "app_id"),
+            title: string_field(item, "title"),
+            output: string_field(item, "output"),
+            focused: bool_field(item, "focused"),
+            scratchpad: string_field(item, "scratchpad"),
+            visible: bool_field(item, "visible"),
+        });
+    }
+    let data = serde_json::to_value(&windows).ok()?;
+    let mut snapshot = serde_json::Map::new();
+    snapshot.insert("event".to_string(), serde_json::Value::from("windows"));
+    snapshot.insert("data".to_string(), data);
+    Some(serde_json::Value::Object(snapshot).to_string())
+}
+
 /// Encode the normalized `focused-window` object. The geometry keys are
 /// omitted when the compositor reports none.
 pub fn encode_focused_window(
@@ -259,6 +345,74 @@ mod tests {
         assert_eq!(parse_focused_output(text), "DP-1");
         assert_eq!(parse_focused_output("  DP-1: 2 [scrolling]\n"), "");
         assert_eq!(parse_focused_output(""), "");
+    }
+
+    #[test]
+    fn model_validates_scratchpad_names() {
+        assert!(is_valid_scratchpad_name("spotify"));
+        assert!(is_valid_scratchpad_name("a-b_c.d9"));
+        assert!(!is_valid_scratchpad_name(""));
+        assert!(!is_valid_scratchpad_name("has space"));
+        assert!(!is_valid_scratchpad_name("has:colon"));
+        assert!(!is_valid_scratchpad_name(&"x".repeat(65)));
+        assert!(is_valid_scratchpad_name(&"x".repeat(64)));
+    }
+
+    #[test]
+    fn model_validates_window_ids() {
+        assert!(is_valid_window_id("7e89b75f"));
+        assert!(is_valid_window_id("win:1-2.3_4"));
+        assert!(!is_valid_window_id(""));
+        assert!(!is_valid_window_id("has space"));
+        assert!(!is_valid_window_id("semi;colon"));
+        assert!(!is_valid_window_id(&"x".repeat(65)));
+    }
+
+    #[test]
+    fn model_normalizes_windows_snapshot() {
+        let raw = include_str!("../tests/fixtures/umbriel/windows.json");
+        let line = normalize_windows_snapshot(raw).expect("fixture normalizes");
+        let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(value["event"], "windows");
+        let data = value["data"].as_array().unwrap();
+        assert_eq!(data.len(), 3);
+        assert_eq!(data[0]["id"], "7e89b75f4cc52d10beddcfba97069ea8");
+        assert_eq!(data[0]["app_id"], "org.example.editor");
+        assert_eq!(data[0]["title"], "notes - Example Editor");
+        assert_eq!(data[0]["output"], "HDMI-A-1");
+        assert_eq!(data[0]["focused"], true);
+        assert_eq!(data[0]["scratchpad"], "");
+        assert_eq!(data[0]["visible"], true);
+        assert_eq!(data[1]["scratchpad"], "music");
+        assert_eq!(data[1]["visible"], false);
+        assert_eq!(data[2]["id"], "42");
+        for item in data {
+            assert_eq!(item.as_object().unwrap().len(), 7);
+        }
+    }
+
+    #[test]
+    fn model_skips_windows_without_id_and_defaults_missing_fields() {
+        let raw = r#"{"data":[{"app_id":"org.example.kept"},{"id":""},{"id":7},{"id":"w-3","focused":"yes","visible":1}]}"#;
+        let line = normalize_windows_snapshot(raw).expect("snapshot normalizes");
+        let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+        let data = value["data"].as_array().unwrap();
+        assert_eq!(data.len(), 2);
+        assert_eq!(data[0]["id"], "7");
+        assert_eq!(data[0]["app_id"], "");
+        assert_eq!(data[0]["focused"], false);
+        assert_eq!(data[0]["visible"], false);
+        assert_eq!(data[1]["id"], "w-3");
+        assert_eq!(data[1]["focused"], false);
+        assert_eq!(data[1]["visible"], false);
+    }
+
+    #[test]
+    fn model_rejects_bad_windows_snapshots() {
+        assert_eq!(normalize_windows_snapshot("not json"), None);
+        assert_eq!(normalize_windows_snapshot("{}"), None);
+        assert_eq!(normalize_windows_snapshot(r#"{"data":{}}"#), None);
+        assert_eq!(normalize_windows_snapshot(""), None);
     }
 
     #[test]

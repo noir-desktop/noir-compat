@@ -183,6 +183,7 @@ mod tests {
         assert!(!caps.keybinds);
         assert!(!caps.keybinds_list);
         assert!(!caps.shortcuts_inhibit);
+        assert!(!caps.scratchpads);
     }
 
     #[test]
@@ -196,6 +197,7 @@ mod tests {
         assert!(caps.keybinds);
         assert!(caps.keybinds_list);
         assert!(caps.shortcuts_inhibit);
+        assert!(caps.scratchpads);
     }
 
     #[test]
@@ -209,6 +211,7 @@ mod tests {
         assert!(caps.keybinds);
         assert!(!caps.keybinds_list);
         assert!(!caps.shortcuts_inhibit);
+        assert!(!caps.scratchpads);
     }
 
     #[test]
@@ -222,5 +225,6 @@ mod tests {
         assert!(caps.keybinds);
         assert!(caps.keybinds_list);
         assert!(!caps.shortcuts_inhibit);
+        assert!(caps.scratchpads);
     }
 }
